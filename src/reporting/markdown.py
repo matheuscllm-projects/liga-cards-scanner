@@ -128,6 +128,12 @@ def _escape(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def _with_finish(label: str, offer) -> str:
+    """"Umbreon 059 [Master Ball]": o rotulo do vendedor diz qual versao comprar."""
+    finish = getattr(offer, "finish", "")
+    return f"{label} [{finish}]" if finish else label
+
+
 def _row(idx: int, c: "Comparison", *, bold_margin: bool,
          with_match: bool) -> str:
     margin = fmt_pct(c.margin_percent)
@@ -140,7 +146,7 @@ def _row(idx: int, c: "Comparison", *, bold_margin: bool,
         fmt_brl(c.price_liga_brl),
         reference_price(fmt_usd(c.price_tcg_usd), c.tcg_url),
         fmt_brl(c.price_tcg_brl - c.price_liga_brl),
-        _escape(carta_label(c.card_name, c.card_number)),
+        _escape(_with_finish(carta_label(c.card_name, c.card_number), c)),
         _escape(c.set_name),
         "—",   # Raridade: a Liga nao expoe
         "NM",  # invariante NM-only
@@ -148,7 +154,8 @@ def _row(idx: int, c: "Comparison", *, bold_margin: bool,
         _links(c),
     ]
     if with_match:
-        cells.append(f"{c.match_score:.2f}")
+        note = getattr(c, "match_note", "")
+        cells.append(f"{c.match_score:.2f}" + (f" ({_escape(note)})" if note else ""))
     return "| " + " | ".join(cells) + " |"
 
 
@@ -185,7 +192,12 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
             f"> Ofertas sem linha: sem referência válida: "
             f"{d.get('sem_referencia_valida', 0)} · sem preço Liga válido: "
             f"{d.get('sem_preco_liga', 0)} · sem match: {d.get('sem_match', 0)}"
+            + (f" · repetidas da mesma versão, mais caras: {d['mesma_versao']}"
+               if d.get("mesma_versao") else "")
         )
+    if getattr(items, "reference_info", ""):
+        lines.append("")
+        lines.append("> " + items.reference_info)
     for note in getattr(items, "notes", None) or []:
         lines.append("")
         lines.append("> ⚠️ " + str(note).replace("\n", " "))
@@ -237,6 +249,7 @@ def _unpriced_section(offers: list) -> list[str]:
         link = f"[oferta]({_md_url(o.url)})" if o.url else "—"
         lines.append("| " + " | ".join([
             str(i), "n/d", "n/d", fmt_brl(o.price_brl), "n/d", "n/d",
-            _escape(carta_label(o.card_name, o.card_number)), _escape(o.set_name),
+            _escape(_with_finish(carta_label(o.card_name, o.card_number), o)),
+            _escape(o.set_name),
             "—", "NM", "—", link]) + " |")
     return lines

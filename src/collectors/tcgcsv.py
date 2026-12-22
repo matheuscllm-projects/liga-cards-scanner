@@ -1,0 +1,386 @@
+"""Preco do TCGplayer pela tabela diaria gratuita do tcgcsv.com, na VERSAO da carta.
+
+Por que alem da pokemontcg.io: aquela junta as versoes sob o mesmo numero e nao
+tem preco das colecoes novas. Aqui cada versao e um produto ("Umbreon", "Umbreon
+(Master Ball Pattern)") e cada acabamento tem seu preco (Normal, Holofoil,
+Reverse Holofoil, 1st Edition...). Umas poucas consultas cobrem o set inteiro.
+
+Regras (nunca inflar a referencia):
+- A carta e identificada por colecao + numero + nome.
+- O acabamento vem do rotulo "Extra" do vendedor da Liga. Sem rotulo = versao
+  comum. Rotulo que nao da p/ entender = a versao MAIS BARATA, em "validar".
+- Se a versao escolhida vale mais que a mais barata da mesma carta, a linha vai
+  p/ "validar": o ganho depende de o rotulo da Liga estar certo.
+- So preco de mercado (vendas). Sem ele, sem referencia (n/d).
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+
+from src.collectors import set_catalog
+from src.collectors.liga_pokemon import LigaOffer
+from src.collectors.tcgplayer import TCGReference
+from src.matching.normalization import (
+    normalize_card_name, normalize_card_number, normalize_set_name, normalize_text)
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://tcgcsv.com"
+CATEGORY = 3   # Pokemon em ingles
+USER_AGENT = "price-compare-tool/1.0"
+TIMEOUT_S = 30
+ATTEMPTS = 3
+
+REVIEW_SCORE = 0.9
+# Colecao em que a maioria dos nomes nao bate com os numeros: codigo trocado.
+SWAPPED_SET_MIN_OFFERS = 4
+
+
+class TcgCsvError(RuntimeError):
+    """A tabela de precos nao respondeu."""
+
+
+# ── nomes ────────────────────────────────────────────────────────────────
+_NUMBER_IN_NAME_RE = re.compile(r"\s+-\s+#?[A-Za-z]{0,4}\d+\s*(/\s*[A-Za-z]{0,4}\d+)?(?=\s|\(|\[|$)")
+_QUALIFIER_RE = re.compile(r"[(\[]([^)\]]*)[)\]]")
+_NUMBER_RE = re.compile(r"^#?[A-Za-z]{0,4}\d+\s*/\s*[A-Za-z]{0,4}\d+$")
+
+
+def _name_key(name: str) -> str:
+    """"Charizard-GX" = "Charizard GX"; "Reshiram & X" = "Reshiram and X"."""
+    s = normalize_card_name(name.replace("-", " "))
+    return "".join(w for w in s.replace("&", " ").split() if w not in {"and", "e"})
+
+
+def split_name(name: str) -> tuple[str, tuple[str, ...]]:
+    """"Mew ex - 205/165 (151 Metal Card)" -> ("Mew ex", ("151 Metal Card",))."""
+    s = _NUMBER_IN_NAME_RE.sub(" ", name)
+    quals = tuple(q.strip() for q in _QUALIFIER_RE.findall(s)
+                  if q.strip() and not _NUMBER_RE.match(q.strip()))
+    return re.sub(r"\s+", " ", _QUALIFIER_RE.sub(" ", s)).strip(), quals
+
+
+# ── acabamento ───────────────────────────────────────────────────────────
+_WORD_ALIASES = {"pokeball": "poke ball", "masterball": "master ball",
+                 "pokebola": "poke ball", "bola": "ball", "mestre": "master",
+                 "primeira": "1st", "first": "1st", "1a": "1st", "reversa": "reverse",
+                 "reverso": "reverse", "holofoil": "holo", "edition": "", "edicao": "",
+                 "pattern": "", "padrao": "", "card": "", "carta": "", "de": "", "da": "",
+                 "extra": "", "normal": "", "holografica": "holo", "mirror": ""}
+
+
+def finish_words(label: str) -> set[str]:
+    words = " ".join(_WORD_ALIASES.get(w, w)
+                     for w in normalize_text(label.replace("+", " ")).split())
+    return set(words.split())
+
+
+@dataclass
+class Product:
+    product_id: int
+    name: str
+    number: str
+    url: str
+    # acabamento -> preco de mercado (None = existe, mas sem venda)
+    prices: dict[str, float | None] = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.base, self.qualifiers = split_name(self.name)
+        self.keys = {_name_key(self.base),
+                     _name_key(" ".join([self.base, *self.qualifiers]))}
+
+    def version_words(self, offer_name: str) -> set[str]:
+        """Palavras da versao que o nome da oferta nao traz: "(Ghetsis)" pode ser
+        parte do nome; "(Master Ball Pattern)" e outra versao."""
+        return (finish_words(" ".join(self.qualifiers))
+                - set(normalize_text(offer_name).split()))
+
+    def cheapest(self) -> float | None:
+        return min((p for p in self.prices.values() if p), default=None)
+
+
+@dataclass
+class Resolved:
+    ref: TCGReference
+    score: float = 1.0
+    note: str = ""
+
+
+@dataclass
+class Resolution:
+    """``by_offer[i]``: referencia da oferta i, ou None (a tabela carregou e a
+    carta nao tem preco). Oferta fora do dict = colecao que nao carregou
+    (``leftover``): vale a fonte reserva."""
+    by_offer: dict[int, Resolved | None] = field(default_factory=dict)
+    leftover: list[int] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    prices_date: str = ""
+
+
+# ── acesso ───────────────────────────────────────────────────────────────
+class TcgCsv:
+    """Le a tabela do dia. Guarda so em memoria: nada passa de uma coleta p/ outra."""
+
+    def __init__(self):
+        self._groups: list[dict] | None = None
+        self._products: dict[int, list[Product]] = {}
+
+    def _read(self, path: str) -> bytes:
+        req = urllib.request.Request(BASE_URL + path, headers={
+            "User-Agent": USER_AGENT, "Accept": "application/json"})
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as exc:
+                final = exc.code < 500 and exc.code != 429
+                error: Exception = exc
+            except (OSError, http.client.HTTPException) as exc:
+                final, error = False, exc
+            if final or attempt == ATTEMPTS:
+                raise TcgCsvError(f"{path}: {error}") from error
+            time.sleep(2 * attempt)
+        raise AssertionError("inalcancavel")
+
+    def _results(self, path: str) -> list[dict]:
+        try:
+            data = json.loads(self._read(path).decode("utf-8"))
+            results = data["results"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise TcgCsvError(f"{path}: resposta inesperada ({exc})") from exc
+        if not isinstance(results, list) or not results:
+            raise TcgCsvError(f"{path}: resposta vazia")
+        return results
+
+    def prices_date(self) -> str:
+        """Dia da tabela ("2026-12-22"), ou "" se nao informado."""
+        try:
+            m = re.search(rb"\d{4}-\d{2}-\d{2}", self._read("/last-updated.txt"))
+        except TcgCsvError:
+            return ""
+        return m.group(0).decode() if m else ""
+
+    def groups(self) -> list[dict]:
+        if self._groups is None:
+            self._groups = self._results(f"/tcgplayer/{CATEGORY}/groups")
+        return self._groups
+
+    def products(self, group_id: int) -> list[Product]:
+        if group_id not in self._products:
+            path = f"/tcgplayer/{CATEGORY}/{group_id}"
+            self._products[group_id] = parse_products(
+                self._results(f"{path}/products"), self._results(f"{path}/prices"))
+        return self._products[group_id]
+
+
+def parse_products(products: list[dict], prices: list[dict]) -> list[Product]:
+    """Junta produtos e precos. Sem numero de colecao (booster, deck) fica fora."""
+    by_id: dict[int, dict[str, float | None]] = {}
+    for row in prices:
+        value = row.get("marketPrice")
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and 0 < value < float("inf"))
+        by_id.setdefault(row.get("productId"), {})[
+            str(row.get("subTypeName") or "")] = float(value) if ok else None
+    out = []
+    for p in products:
+        number = next((str(d.get("value") or "") for d in p.get("extendedData") or []
+                       if d.get("name") == "Number"), "")
+        pid = p.get("productId")
+        if not number or pid is None:
+            continue
+        out.append(Product(pid, str(p.get("name") or ""), normalize_card_number(number),
+                           p.get("url") or f"https://www.tcgplayer.com/product/{pid}",
+                           by_id.get(pid, {})))
+    return out
+
+
+# ── colecao ──────────────────────────────────────────────────────────────
+def clean_group_name(name: str) -> str:
+    """"SV08: Surging Sparks" -> "Surging Sparks"; "SM - Team Up" -> "Team Up"."""
+    return re.sub(r"^(?:(?:SV|SWSH|ME|SVE|MEE)\d*:|(?:SM|XY)\s+-)\s*", "", name).strip()
+
+
+def group_ids_for(set_name: str, source: TcgCsv) -> tuple[int, ...]:
+    """Tabelas da colecao, ou () se nao der p/ saber (nunca chuta entre duas)."""
+    info = set_catalog.find_by_name(set_name)
+    if info:
+        return info.groups
+    want = normalize_set_name(set_name)
+    found = [g["groupId"] for g in source.groups()
+             if want in {normalize_set_name(clean_group_name(g.get("name") or "")),
+                         normalize_set_name(g.get("name") or "")}]
+    return (found[0],) if len(found) == 1 else ()
+
+
+def new_groups(groups: list[dict]) -> list[str]:
+    """Colecoes do TCGplayer que nao existiam quando a lista foi revista."""
+    known = {gid for gid, _, _ in set_catalog.snapshot_groups()}
+    return [f"{clean_group_name(g.get('name') or '?')}"
+            + (f" ({g['abbreviation']})" if g.get("abbreviation") else "")
+            for g in groups if g.get("groupId") not in known]
+
+
+# ── escolha da versao ────────────────────────────────────────────────────
+def _pick_finish(product: Product, words: set[str], versioned: bool
+                 ) -> tuple[str, float | None, str]:
+    """(acabamento, preco, ressalva) do produto p/ o rotulo da oferta."""
+    subs = product.prices
+    first = "1st" in words
+    if "reverse" in words:
+        fits = {s for s in subs if "reverse" in s.lower()}
+    elif words & {"foil", "holo"} and not versioned:
+        fits = {s for s in subs if "holofoil" in s.lower() or "1st" in s.lower()}
+    elif versioned:
+        fits = set(subs)
+    else:
+        fits = {s for s in subs if "reverse" not in s.lower()}
+    fits = {s for s in fits if ("1st" in s.lower()) == first}
+    note = ""
+    if not subs:
+        return "", None, ""
+    if not fits:
+        fits = set(subs)
+        # acabamento unico: nao ha o que confundir, salvo se for a 1a edicao (cara)
+        # e a oferta nao disser isso, ou o contrario
+        if len(subs) != 1 or first or "1st" in next(iter(subs)).lower():
+            note = "o TCGplayer não tem esse acabamento; usei o mais barato"
+    priced = {s: subs[s] for s in fits if subs[s]}
+    if not priced:
+        return "", None, note
+    best = min(priced, key=priced.get)
+    return best, priced[best], note
+
+
+def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | None, bool]:
+    """(referencia, nome_bate) de uma oferta dentro das tabelas da colecao."""
+    number = normalize_card_number(offer.card_number)
+    offer_base, offer_quals = split_name(offer.card_name)
+    keys = {_name_key(offer_base), _name_key(" ".join([offer_base, *offer_quals]))}
+    pool = [p for p in products if p.number == number] if number else products
+    same = [p for p in pool if p.keys & keys]
+    notes: list[str] = []
+    name_ok = bool(same)
+    if not same:
+        names = {_name_key(p.base) for p in pool}
+        if not number or len(names) != 1:
+            return None, False
+        same = pool
+        notes.append(f"nome diferente no TCGplayer: {pool[0].base}")
+    if not number and len({p.number for p in same}) > 1:
+        priced = [p for p in same if p.cheapest()]
+        if not priced:
+            return None, True
+        same = [min(priced, key=Product.cheapest)]
+        notes.append("oferta sem número: usei a versão mais barata")
+
+    words = finish_words(offer.finish)
+    special = words - {"foil", "holo", "reverse", "1st"}
+    text = f"{offer.card_name} {' '.join(offer_quals)}"
+    standard = [p for p in same if not p.version_words(text)]
+    versioned = False
+    chosen: list[Product]
+    if special:
+        chosen = [p for p in same if p.version_words(text)
+                  and special <= p.version_words(text)]
+        versioned = len(chosen) == 1
+        if not versioned:
+            notes.append(f"rótulo da Liga não reconhecido ({offer.finish}); "
+                         "usei a versão mais barata")
+            chosen = same
+    else:
+        chosen = standard or same
+    if len(chosen) == 1:
+        product = chosen[0]
+        finish, price, note = _pick_finish(product, words, versioned)
+        if note:
+            notes.append(note)
+    else:
+        priced = [p for p in chosen if p.cheapest()]
+        if not priced:
+            return None, name_ok
+        product = min(priced, key=Product.cheapest)
+        price = product.cheapest()
+        finish = next(s for s, v in product.prices.items() if v == price)
+        if not notes:
+            notes.append("mais de uma versão com o mesmo número; usei a mais barata")
+    if not price:
+        return None, name_ok
+
+    # Trava contra referencia inflada: compara com TODAS as versoes da carta.
+    floor = min((p.cheapest() for p in same if p.cheapest()), default=price)
+    label = " · ".join([*(product.qualifiers if product.version_words(text) else ()),
+                        *([finish] if finish else [])])
+    if price > floor + 0.005:
+        notes.append(f"preço da versão {label}; a mais barata vale US${floor:,.2f}, "
+                     "confira o acabamento na oferta")
+    elif versioned and any(p.cheapest() is None for p in same):
+        notes.append(f"preço da versão {label}; outra versão está sem preço hoje, "
+                     "confira o acabamento na oferta")
+    elif len(same) > 1 and not versioned and (
+            ("reverse" in words and "reverse" not in finish.lower())
+            or (words & {"foil", "holo"} and finish == "Normal")):
+        notes.append(f"a oferta diz {offer.finish}, mas o preço é da versão {label}")
+    ref = TCGReference(card_name=product.base, set_name=offer.set_name, price_usd=price,
+                       url=product.url, card_number=offer.card_number or product.number,
+                       variant=label, source="tcgcsv")
+    return Resolved(ref, REVIEW_SCORE if notes else 1.0, "; ".join(notes)), name_ok
+
+
+def resolve_offers(offers: list[LigaOffer], source: TcgCsv | None = None) -> Resolution:
+    source = source or TcgCsv()
+    out = Resolution()
+    by_set: dict[str, list[int]] = {}
+    for i, offer in enumerate(offers):
+        by_set.setdefault(offer.set_name, []).append(i)
+
+    not_loaded: list[str] = []
+    for set_name, indexes in by_set.items():
+        try:
+            products = [p for gid in group_ids_for(set_name, source)
+                        for p in source.products(gid)]
+        except TcgCsvError as exc:
+            logger.warning("Precos do TCGplayer (tcgcsv) nao carregaram p/ %s: %s",
+                           set_name, exc)
+            products = []
+        if not products:
+            not_loaded.append(set_name)
+            out.leftover += indexes
+            continue
+        found = {i: resolve_card(offers[i], products) for i in indexes}
+        numbered = [i for i in indexes if offers[i].card_number]
+        wrong = [i for i in numbered if not found[i][1]]
+        swapped = (len(numbered) >= SWAPPED_SET_MIN_OFFERS
+                   and len(wrong) * 2 > len(numbered))
+        if swapped:
+            out.notes.append(
+                f"{set_name}: {len(wrong)} de {len(numbered)} cartas têm nome diferente "
+                "do TCGplayer. O código da Liga pode ser de outra coleção; essas cartas "
+                "ficaram sem preço.")
+        for i in indexes:
+            resolved, name_ok = found[i]
+            out.by_offer[i] = None if swapped and not name_ok else resolved
+    if not_loaded:
+        out.notes.append("Tabela de preços por versão não carregou para: "
+                         + ", ".join(not_loaded) + ". Usei a fonte reserva, que compara "
+                         "sempre com a versão mais barata.")
+    try:
+        fresh = new_groups(source.groups())
+    except TcgCsvError as exc:
+        logger.warning("Lista de colecoes do TCGplayer nao carregou: %s", exc)
+        out.notes.append("Não deu para conferir se há coleção nova no TCGplayer.")
+    else:
+        if fresh:
+            shown = ", ".join(fresh[:8]) + (f" e mais {len(fresh) - 8}" if len(fresh) > 8 else "")
+            out.notes.append(f"COLEÇÃO NOVA no TCGplayer, fora da lista do scanner: {shown}.")
+    out.leftover.sort()
+    if out.by_offer:
+        out.prices_date = source.prices_date()
+    return out

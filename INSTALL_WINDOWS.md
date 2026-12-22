@@ -77,7 +77,8 @@ O scanner tem três modos prontos com 1 clique cada.
 ### Modo produção (Liga CSV + TCG ao vivo) — **recomendado**
 
 Caminho final do produto: você cura o CSV de ofertas Liga, o lado TCG
-vem 100% sozinho da API pública pokemontcg.io.
+vem 100% sozinho da tabela pública do TCGplayer (tcgcsv.com, com a
+pokemontcg.io de reserva).
 
 1. Copie `data/liga_offers.example.csv` para `data/liga_offers.csv`.
 2. Edite com as ofertas que você quer monitorar. Header obrigatório:

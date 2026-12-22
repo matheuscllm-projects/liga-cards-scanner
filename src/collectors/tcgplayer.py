@@ -9,6 +9,8 @@ Modos suportados:
 - ``pokemontcg`` : consulta API publica pokemontcg.io para cada par
   (card_name, set_name) em ``queries``. Sem auth, com delay padrao
   para respeitar rate limit.
+- ``tcgplayer`` (em main.py): versao certa da carta pela tabela do tcgcsv.com
+  (src/collectors/tcgcsv.py), com a ``pokemontcg`` de reserva. Padrao ao vivo.
 - ``api``        : stub. Integracao TCGplayer oficial exige credenciais
   e fica para depois do MVP.
 
@@ -47,6 +49,8 @@ class TCGReference:
     price_usd: float
     url: str = ""
     card_number: str = ""  # numero no set (quando a fonte informa)
+    variant: str = ""      # versao/acabamento do preco ("Reverse Holofoil")
+    source: str = ""       # de onde saiu ("tcgcsv", "pokemontcg")
 
 
 def fetch_reference_prices(
@@ -123,6 +127,8 @@ def _load_pokemontcg(queries: list[tuple]) -> list[TCGReference]:
                 price_usd=result.price_usd,
                 url=result.url,
                 card_number=result.card_number,
+                variant=result.variant,
+                source="pokemontcg",
             )
         )
     return refs

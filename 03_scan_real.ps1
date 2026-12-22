@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
 Roda o scanner no caminho de PRODUCAO: ofertas Liga via CSV + precos
-TCG ao vivo via pokemontcg.io.
+TCG do dia via TCGplayer (tcgcsv.com, com pokemontcg.io de reserva).
 
 .DESCRIPTION
 Requer data/liga_offers.csv (copie de data/liga_offers.example.csv e
-edite com ofertas reais). Lado TCG vem da API publica pokemontcg.io
+edite com ofertas reais). Lado TCG vem da tabela publica tcgcsv.com
 (sem auth, sem credenciais).
 
 Cambio: padrao 5.20. Use -Rate para sobrescrever, ou -Live para buscar
@@ -70,7 +70,7 @@ function Assert-Prereqs {
 function Configure-Env {
     Write-Step "[2/4] Configurando ambiente..."
     $env:LIGA_OFFERS_SOURCE = "csv"
-    $env:LIGA_TCG_SOURCE = "pokemontcg"
+    $env:LIGA_TCG_SOURCE = "tcgplayer"
 
     if ($Rate) {
         $env:LIGA_USD_BRL_RATE = $Rate
@@ -91,11 +91,11 @@ function Configure-Env {
             Write-Step "    Cambio: fallback 5.20" "Yellow"
         }
     }
-    Write-Step "    LIGA_OFFERS_SOURCE=csv  LIGA_TCG_SOURCE=pokemontcg" "Green"
+    Write-Step "    LIGA_OFFERS_SOURCE=csv  LIGA_TCG_SOURCE=tcgplayer" "Green"
 }
 
 function Invoke-Scanner {
-    Write-Step "[3/4] Rodando scanner (pode demorar ~1s por card no 1o run; cache acelera depois)..."
+    Write-Step "[3/4] Rodando scanner (baixa a tabela de precos de cada colecao)..."
     $main = Join-Path $root "src\main.py"
     if (-not (Test-Path $main)) {
         $main = Join-Path $root "src/main.py"

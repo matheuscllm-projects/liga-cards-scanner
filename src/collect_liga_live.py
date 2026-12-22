@@ -3,7 +3,7 @@
 Comando unico que faz tudo: abre o Chrome (janela visivel), coleta as
 ofertas EN+NM dos sets pedidos, salva o data/liga_offers.csv (formato que
 o pipeline e o scanner integrado ja leem) e roda o relatorio completo
-(precos TCGplayer via pokemontcg.io + margem + reports/).
+(precos do TCGplayer na versao da carta + margem + reports/).
 
 Uso tipico:
 
@@ -86,7 +86,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--sets", nargs="+", required=True,
-        help="codigos de set da Liga (ex.: PRE SSP) ou CODIGO=Nome Em Ingles",
+        help="codigos de set da Liga (ex.: PRE SSP), nome em ingles entre aspas "
+             "(ex.: \"Pitch Black\") ou CODIGO=Nome Em Ingles",
     )
     parser.add_argument(
         "--max-cards", type=int, default=None,
@@ -120,7 +121,7 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    print(f"Sets: {', '.join(f'{c} ({n})' for c, n in sets.items())}")
+    print(f"Sets: {', '.join(n if c.startswith('?') else f'{c} ({n})' for c, n in sets.items())}")
     print("O Chrome vai abrir numa janela visivel — NAO FECHE a janela.")
     print(f"Checkpoint: {DEFAULT_STATE_PATH} (use --resume se o scan cair)")
 
@@ -160,15 +161,15 @@ def main() -> int:
 
     if args.no_report:
         print("(--no-report: pulei o relatorio TCG; rode depois com "
-              "LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=pokemontcg python src/main.py)")
+              "LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=tcgplayer python src/main.py)")
         return 0
 
-    print("\nRodando o relatorio (precos TCGplayer via pokemontcg.io)...")
+    print("\nRodando o relatorio (precos do TCGplayer)...")
     os.environ["LIGA_OFFERS_SOURCE"] = "csv"
     os.environ["LIGA_OFFERS_CSV"] = str(csv_path)
     # oferta real nunca contra preco de exemplo (env vazia ou "mock" esquecida)
     if os.environ.get("LIGA_TCG_SOURCE", "").strip() in ("", "mock"):
-        os.environ["LIGA_TCG_SOURCE"] = "pokemontcg"
+        os.environ["LIGA_TCG_SOURCE"] = "tcgplayer"
     # Coleta nova usa cambio do dia (DELIVERY_CHAT.md); taxa fixa so se o
     # operador definir a env. Se a cotacao falhar, a tabela avisa.
     if not os.environ.get("LIGA_USD_BRL_RATE", "").strip():

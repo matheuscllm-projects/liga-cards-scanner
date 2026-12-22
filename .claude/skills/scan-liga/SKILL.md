@@ -30,7 +30,7 @@ python src/collect_liga_live.py --sets PRE SSP JTG    # vários sets
 python src/collect_liga_live.py --sets PRE --resume   # retoma scan que caiu
 
 # B) A partir de um CSV de ofertas JÁ COLETADO (preço TCG real automático):
-LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=pokemontcg python src/main.py
+LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=tcgplayer python src/main.py
 
 # C) Mock/verificação (offline, sem internet — só pra testar o pipeline):
 python src/main.py

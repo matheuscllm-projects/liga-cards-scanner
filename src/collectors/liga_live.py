@@ -69,7 +69,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from src.collectors.liga_pokemon import LigaOffer
+from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,10 @@ CF_MAX_WAIT_S = 90
 CF_CARD_RETRIES = 3
 CF_COOLDOWN_BASE_S = 45
 CF_MAX_CONSECUTIVE_BLOCKS = 6
+LISTING_ATTEMPTS = 2
+# Esperas extras quando o filtro Ingles foi clicado mas ainda nao pegou.
+EN_FILTER_EXTRA_WAITS = 2
+EN_FILTER_WAIT_S = 4
 
 
 def _cf_cooldown_seconds(cf_hits: int, base: int = CF_COOLDOWN_BASE_S) -> int:
@@ -148,6 +152,12 @@ EN_TITLES = {"Inglês", "Ingles", "Inglés"}
 _AUCTION_RE = re.compile(r"leil[aã]o|\blance\b", re.IGNORECASE)
 
 
+# Extras que fazem da carta OUTRO produto (o preco do TCGplayer e da normal).
+# "Foil" nao entra aqui de proposito — ver pick_buy_offer.
+_OTHER_PRODUCT_RE = re.compile(
+    r"alterad|altered|assinad|autografad|signed|jumbo|over\s*size", re.IGNORECASE)
+
+
 class LigaBlockedError(RuntimeError):
     """Cloudflare nao liberou / site bloqueou. Evidencia salva em data/debug/."""
 
@@ -183,12 +193,17 @@ class SellerOffer:
 
     @property
     def is_en(self) -> bool:
-        return any(t in EN_TITLES for t in self.languages)
+        # TODAS as bandeiras: duas (PT + EN) e combo, igual a "Português / Inglês".
+        return bool(self.languages) and all(t in EN_TITLES for t in self.languages)
 
     @property
     def is_nm(self) -> bool:
         # Invariante dura: match EXATO no texto da celula dedicada.
         return self.condition == "NM"
+
+    @property
+    def other_product(self) -> bool:
+        return any(_OTHER_PRODUCT_RE.search(e) for e in self.extras)
 
 
 def parse_brl(text: str | None) -> float | None:
@@ -198,11 +213,11 @@ def parse_brl(text: str | None) -> float | None:
     cleaned = re.sub(r"[R$\s\xa0]", "", text.strip())
     if not cleaned:
         return None
-    cleaned = cleaned.replace(".", "").replace(",", ".")
-    try:
-        value = float(cleaned)
-    except ValueError:
+    # So formato brasileiro: "1.089,90", "1089,90", "90". Um "1089.90" lido
+    # sem conferir viraria R$ 108.990 (100x) — na duvida, None.
+    if not re.fullmatch(r"(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?", cleaned):
         return None
+    value = float(cleaned.replace(".", "").replace(",", "."))
     return value if value > 0 else None
 
 
@@ -224,7 +239,10 @@ def _soup(html: str):
 # producao no scanner de selados; score ~1.0 quando casa).
 # ──────────────────────────────────────────────────────────────────────────
 
-_SPRITE_URL_RE = re.compile(r"background-image:url\(([^)]+/imgnum/[^)]+)\)")
+_SPRITE_URL_RE = re.compile(
+    r"background-image\s*:\s*url\(\s*['\"]?([^)'\"]+/imgnum/[^)'\"]+)['\"]?\s*\)")
+_SPRITE_CLASS_RE = re.compile(
+    r"\.([\w-]+)\s*\{[^{}]*?" + _SPRITE_URL_RE.pattern)
 _DIGIT_CLASS_RE = re.compile(
     r"\.([A-Za-z]{5})\s*\{\s*background-position\s*:\s*(-?\d+)px\s+(-?\d+)px"
 )
@@ -278,37 +296,50 @@ def _decode_sprite_cell(sprite, x: int, y: int, templates) -> str:
     return best_digit if best_score >= DIGIT_MATCH_THRESHOLD else "?"
 
 
-def build_class_digit_map(html: str, fetch_binary) -> dict[str, str]:
+def build_class_digit_map(html: str, fetch_binary) -> dict:
     """Le as regras CSS inline da pagina e devolve {classe_ofuscada: digito}.
 
     ``fetch_binary(url) -> bytes`` baixa o sprite (na sessao Chrome, para
     herdar cookies do Cloudflare). Devolve {} se a pagina nao usa sprite.
+
+    Se a pagina tiver MAIS DE UM sprite, a mesma posicao vale digitos
+    diferentes em cada um: as chaves viram ``(classe_do_sprite, classe)`` e so
+    decodifica quem declara de qual sprite saiu (senao, preco ilegivel).
     """
     import io
 
     import numpy as np
     from PIL import Image
 
-    m = _SPRITE_URL_RE.search(html)
-    if not m:
+    urls = list(dict.fromkeys(u.strip() for u in _SPRITE_URL_RE.findall(html)))
+    if not urls:
         return {}
-    sprite_url = m.group(1).strip()
-    if sprite_url.startswith("//"):
-        sprite_url = "https:" + sprite_url
-    sprite = np.asarray(
-        Image.open(io.BytesIO(fetch_binary(sprite_url))).convert("L"), dtype=float
-    )
+    if len(urls) == 1:
+        sources = [(None, urls[0])]
+    else:
+        sources = [(cls, url.strip()) for cls, url in _SPRITE_CLASS_RE.findall(html)]
     templates = _load_digit_templates()
-    out: dict[str, str] = {}
-    for cm in _DIGIT_CLASS_RE.finditer(html):
-        cls = cm.group(1)
-        x, y = -int(cm.group(2)), -int(cm.group(3))
-        out[cls] = _decode_sprite_cell(sprite, x, y, templates)
+    sprites: dict = {}
+    out: dict = {}
+    for sprite_cls, url in dict.fromkeys(sources):
+        if url not in sprites:
+            full = "https:" + url if url.startswith("//") else url
+            sprites[url] = np.asarray(
+                Image.open(io.BytesIO(fetch_binary(full))).convert("L"), dtype=float)
+        for cm in _DIGIT_CLASS_RE.finditer(html):
+            x, y = -int(cm.group(2)), -int(cm.group(3))
+            digit = _decode_sprite_cell(sprites[url], x, y, templates)
+            key = cm.group(1) if sprite_cls is None else (sprite_cls, cm.group(1))
+            # mesma chave com dois digitos = ambigua, nunca chutar
+            out[key] = digit if out.get(key, digit) == digit else "?"
     return out
 
 
-def decode_price_div(price_div, class_digit_map: dict[str, str]) -> float | None:
+def decode_price_div(price_div, class_digit_map: dict) -> float | None:
     """Reconstroi o preco de um ``div.new-price`` em formato sprite.
+
+    Filho que nao e digito conhecido, separador nem o "R$" → None: pular um
+    digito em silencio transformaria R$ 1.299,90 em R$ 199,90 (deal falso).
 
     Caminha pelos <div> filhos: classe ofuscada -> digito; imagem v*.png
     -> separador. O ULTIMO separador e o decimal; anteriores sao de
@@ -322,33 +353,40 @@ def decode_price_div(price_div, class_digit_map: dict[str, str]) -> float | None
         if _SEPARATOR_IMG_RE.search(style):
             tokens.append(",")
             continue
-        for c in classes:
-            if c in class_digit_map:
-                tokens.append(class_digit_map[c])
-                break
+        if child.get_text(strip=True) in (".", ","):
+            tokens.append(",")
+            continue
+        found = [class_digit_map[k]
+                 for k in [*classes, *((a, b) for a in classes for b in classes)]
+                 if k in class_digit_map]
+        if not found or len(set(found)) > 1:
+            return None
+        tokens.append(found[0])
     if not tokens or "?" in tokens:
         return None
     # ultimo separador = decimal; demais = milhar (descartados)
-    if "," in tokens:
-        last = len(tokens) - 1 - tokens[::-1].index(",")
-        digits_int = [t for t in tokens[:last] if t != ","]
-        digits_dec = tokens[last + 1:]
-        if not digits_int or not digits_dec:
-            return None
-        text = "".join(digits_int) + "." + "".join(digits_dec)
-    else:
-        text = "".join(tokens)
-    try:
-        value = float(text)
-    except ValueError:
+    # Sem separador de centavos nao da p/ saber se "4250" e R$ 42,50 ou
+    # R$ 4.250: ilegivel, nao chute.
+    if "," not in tokens:
         return None
+    last = len(tokens) - 1 - tokens[::-1].index(",")
+    digits_int = [t for t in tokens[:last] if t != ","]
+    digits_dec = tokens[last + 1:]
+    if not digits_int or len(digits_dec) != 2:
+        return None
+    value = float("".join(digits_int) + "." + "".join(digits_dec))
     return value if value > 0 else None
 
 
-def parse_listing_cards(html: str, ed_code: str, base: str = LIGA_BASE) -> list[ListingCard]:
+class ListingCards(list):
+    """Lista de ListingCard + quantas cartas de OUTRA edicao foram ignoradas."""
+    other_set = 0
+
+
+def parse_listing_cards(html: str, ed_code: str, base: str = LIGA_BASE) -> ListingCards:
     """Extrai as cartas de uma pagina de listagem de set (apos o scroll)."""
     soup = _soup(html)
-    out: list[ListingCard] = []
+    out = ListingCards()
     seen: set[str] = set()
     for item in soup.select("div.card-item"):
         link = item.select_one("a.main-link-card") or item.select_one(
@@ -360,12 +398,19 @@ def parse_listing_cards(html: str, ed_code: str, base: str = LIGA_BASE) -> list[
         if not href or href in seen:
             continue
         seen.add(href)
-        href_dec = urllib.parse.unquote(href)
-        num_m = re.search(r"[?&]num=(\w+)", href_dec)
-        number = num_m.group(1) if num_m else ""
+        # parse_qs decodifica DEPOIS de separar os campos: o "&" do nome
+        # ("Reshiram %26 Charizard-GX") nao corta mais a carta em "Reshiram".
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
+        card_ed = params.get("ed", [""])[0].strip()
+        if card_ed and card_ed.upper() != ed_code.upper():
+            # Carta de outra edicao receberia o nome do set errado e seria
+            # comparada com o preco de outra carta.
+            out.other_set += 1
+            continue
+        num_m = re.match(r"\w+", params.get("num", [""])[0].strip())
+        number = num_m.group(0) if num_m else ""
         # Nome: do parametro card=Nome (156/131) — remove o sufixo (n/total).
-        card_m = re.search(r"[?&]card=([^&]+)", href_dec)
-        raw_name = card_m.group(1) if card_m else ""
+        raw_name = params.get("card", [""])[0]
         name = re.sub(r"\s*\(\w+\s*/\s*\w+\)\s*$", "", raw_name).strip()
         if not name:
             label = item.select_one("span.invisible-label b")
@@ -384,6 +429,9 @@ def parse_listing_cards(html: str, ed_code: str, base: str = LIGA_BASE) -> list[
                 max_brl=parse_brl(max_el.get_text() if max_el else None),
             )
         )
+    if out.other_set:
+        logger.warning("Listagem do set %s trouxe %d carta(s) de outra edicao "
+                       "(ignoradas).", ed_code, out.other_set)
     return out
 
 
@@ -455,6 +503,19 @@ def parse_seller_offers(
     return offers
 
 
+def en_filter_applied(html: str) -> bool:
+    """O filtro Ingles pegou? Quando pega, a Liga ESCONDE (display:none) os
+    vendedores de outros idiomas; vendedor visivel sem Ingles = as linhas ainda
+    nao chegaram, e "nao tem oferta EN" seria conclusao falsa."""
+    for store in _soup(html).select("div.store"):
+        if "display:none" in (store.get("style") or "").replace(" ", "").lower():
+            continue
+        titles = [(i.get("title") or "").lower() for i in store.select("div.lang img")]
+        if titles and not any("ingl" in t for t in titles):
+            return False
+    return True
+
+
 def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:
     """Escolhe a oferta de COMPRA: a mais barata que seja EN + NM exato e
     nao-leilao.
@@ -463,13 +524,17 @@ def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:
     (SIR/secret), TODOS os vendedores marcam Foil porque a carta so existe
     em foil — excluir mataria exatamente as cartas que interessam. O lado
     do preco de referencia ja casa a versao certa (busca por numero +
-    prioridade holofoil no pokemontcg.io)."""
+    prioridade holofoil no pokemontcg.io).
+
+    Alterada, assinada e jumbo/oversize ficam de fora: sao outro produto, e o
+    preco baixo delas viraria deal falso contra a referencia da carta normal."""
     eligible = [
         o for o in offers
         if o.price_brl is not None
         and o.is_en
         and o.is_nm
         and not o.auction
+        and not o.other_product
     ]
     if not eligible:
         return None
@@ -489,6 +554,7 @@ class _ChromeSession:
         self._pw = None
         self._ctx = None
         self._page = None
+        self.scroll_complete = True   # a ultima lista rolada chegou ao fim?
 
     def _ensure(self):
         if self._ctx is not None:
@@ -618,16 +684,18 @@ class _ChromeSession:
             page.wait_for_selector(wait_selector, state="attached", timeout=30_000)
         except Exception:
             selector_ok = False
-        if scroll_count_selector:
+        self.scroll_complete = (
             self._scroll_until_stable(scroll_count_selector)
+            if scroll_count_selector else True)
         if not selector_ok:
             # Pode ser legitimo (carta sem vendedor) — quem chamou decide.
             logger.debug("Seletor %r nao apareceu em %s", wait_selector, url)
         return page.content()
 
-    def _scroll_until_stable(self, count_selector: str):
+    def _scroll_until_stable(self, count_selector: str) -> bool:
         """Rola ate o fim repetidamente ate a contagem de elementos parar de
-        crescer por SCROLL_STABLE_ROUNDS rodadas (padrao do infinite-scroll)."""
+        crescer por SCROLL_STABLE_ROUNDS rodadas (padrao do infinite-scroll).
+        False = parou antes de estabilizar: a lista pode estar cortada."""
         page = self.page
         prev = -1
         stable = 0
@@ -635,19 +703,20 @@ class _ChromeSession:
             try:
                 page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
             except Exception:
-                break
+                return False
             time.sleep(SCROLL_PAUSE_S)
             try:
                 cur = page.locator(count_selector).count()
             except Exception:
-                break
+                return False
             if cur == prev:
                 stable += 1
                 if stable >= SCROLL_STABLE_ROUNDS:
-                    break
+                    return True
             else:
                 stable = 0
             prev = cur
+        return False
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -658,27 +727,79 @@ class ScanState:
     """Estado do scan em data/liga_live_state.json.
 
     Estrutura: {"sets": {"PRE": {"cards": {url: {"status": ..., "offer": {...}}}}}}
-    status: "ok" | "sem_oferta_en_nm" | "abaixo_piso" | "falha"
+    status: "ok" | "sem_oferta_en_nm" | "abaixo_piso" (definitivos) ou um dos
+    RETRY_STATUSES (carta NAO lida: o --resume tenta de novo).
+
+    O resume so vale p/ a coleta em andamento: checkpoint de outro piso ou de
+    coleta ja terminada recomeca do zero, e carta lida ha mais de
+    MAX_OFFER_AGE_HOURS e lida de novo — senao o --resume devolveria os precos
+    da semana passada como atuais.
     """
 
-    def __init__(self, path: Path = DEFAULT_STATE_PATH, resume: bool = False):
+    RETRY_STATUSES = {
+        "falha": "erro ao abrir a página",
+        "cf_block": "bloqueio do Cloudflare",
+        "preco_nao_decodificado": "preço ilegível",
+        "filtro_en_ausente": "filtro de idioma Inglês não funcionou",
+    }
+
+    def __init__(self, path: Path = DEFAULT_STATE_PATH, resume: bool = False,
+                 min_price: float | None = None):
         self.path = Path(path)
-        self.data: dict = {"version": 1, "created": datetime.now().isoformat(), "sets": {}}
+        self.data: dict = {"version": 1, "created": datetime.now().isoformat(),
+                           "min_price": min_price, "sets": {}}
         if resume and self.path.exists():
             try:
-                self.data = json.loads(self.path.read_text(encoding="utf-8"))
-                logger.info("Checkpoint carregado de %s (resume).", self.path)
-            except (OSError, json.JSONDecodeError) as exc:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                reason = self._why_not_resume(data, min_price)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 logger.warning("Checkpoint ilegivel (%s); comecando do zero.", exc)
+                return
+            if reason:
+                logger.warning("Checkpoint ignorado (%s): coleta nova, do zero.", reason)
+                return
+            self.data = data
+            self.data["finished"] = False
+            logger.info("Checkpoint carregado de %s (resume).", self.path)
+            stale = self._drop_stale()
+            if stale:
+                logger.warning("%d carta(s) lidas ha mais de %.0fh serao lidas de "
+                               "novo (preco velho).", stale, MAX_OFFER_AGE_HOURS)
+
+    def _drop_stale(self) -> int:
+        stale = 0
+        for set_entry in self.data["sets"].values():
+            for url, entry in list(set_entry["cards"].items()):
+                age = datetime.now() - datetime.fromisoformat(entry["ts"])
+                if age.total_seconds() / 3600 > MAX_OFFER_AGE_HOURS:
+                    del set_entry["cards"][url]
+                    stale += 1
+        return stale
+
+    @classmethod
+    def _why_not_resume(cls, data: dict, min_price: float | None) -> str:
+        if min_price is not None and data.get("min_price") not in (None, min_price):
+            return "piso de preco diferente"
+        entries = [e for s in data["sets"].values() for e in s["cards"].values()]
+        for e in entries:
+            e["status"], datetime.fromisoformat(e["ts"])   # valida o formato
+        if data.get("finished") and not any(
+                e["status"] in cls.RETRY_STATUSES for e in entries):
+            return "a coleta anterior ja tinha terminado"
+        return ""
 
     def cards(self, ed_code: str) -> dict:
         return self.data["sets"].setdefault(ed_code, {"cards": {}})["cards"]
 
     def is_done(self, ed_code: str, url: str) -> bool:
-        return url in self.cards(ed_code)
+        entry = self.cards(ed_code).get(url)
+        return entry is not None and entry["status"] not in self.RETRY_STATUSES
 
-    def mark(self, ed_code: str, url: str, status: str, offer: LigaOffer | None = None):
+    def mark(self, ed_code: str, url: str, status: str,
+             offer: LigaOffer | None = None, unreadable: int = 0):
         entry: dict = {"status": status, "ts": datetime.now().isoformat()}
+        if unreadable:   # ofertas EN+NM ilegiveis ao lado da escolhida
+            entry["unreadable"] = unreadable
         if offer is not None:
             entry["offer"] = {
                 "card_name": offer.card_name,
@@ -694,18 +815,71 @@ class ScanState:
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
+        # atomico: morrer no meio da escrita corrompia o checkpoint inteiro
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(
             json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+        # Windows recusa a troca enquanto antivirus/indexador segura o arquivo:
+        # insiste um pouco e segue (a proxima carta grava tudo de novo).
+        for attempt in range(5):
+            try:
+                tmp.replace(self.path)
+                return
+            except PermissionError as exc:
+                if attempt == 4:
+                    logger.warning("Checkpoint nao gravado agora (%s); tento de novo "
+                                   "na proxima carta.", exc)
+                else:
+                    time.sleep(0.2)
 
-    def offers(self) -> list[LigaOffer]:
-        out: list[LigaOffer] = []
-        for set_entry in self.data["sets"].values():
+    def finish(self):
+        self.data["finished"] = True
+        self.save()
+
+    def offers(self, ed_codes=None) -> "OfferList":
+        """Ofertas dos sets pedidos (None = todos do checkpoint), com as
+        ressalvas da coleta em ``.notes``."""
+        out = OfferList()
+        read_at: list[str] = []
+        maybe_cheaper: list[str] = []
+        unread: dict[str, int] = {}
+        for code, set_entry in self.data["sets"].items():
+            if ed_codes is not None and code not in ed_codes:
+                continue
             for entry in set_entry["cards"].values():
                 o = entry.get("offer")
                 if o:
                     out.append(LigaOffer(**o))
+                    read_at.append(entry["ts"])
+                    if entry.get("unreadable"):
+                        maybe_cheaper.append(
+                            f"{o['card_name']} {o.get('card_number', '')}".strip())
+                if entry["status"] in self.RETRY_STATUSES:
+                    unread[entry["status"]] = unread.get(entry["status"], 0) + 1
+        if unread:
+            detail = ", ".join(f"{n} por {self.RETRY_STATUSES[s]}"
+                               for s, n in sorted(unread.items()))
+            out.notes.append(f"{sum(unread.values())} carta(s) da Liga NÃO foram lidas "
+                             f"({detail}). Rode de novo com --resume para tentar só elas.")
+        if maybe_cheaper:
+            shown = ", ".join(maybe_cheaper[:10])
+            more = len(maybe_cheaper) - 10
+            out.notes.append(
+                f"{len(maybe_cheaper)} carta(s) têm vendedor com preço ilegível, que pode "
+                f"ser mais barato que o mostrado: {shown}"
+                + (f" e mais {more}." if more > 0 else "."))
+        out.oldest_price_at = min(read_at, default=self.data.get("created"))
         return out
+
+
+class OfferList(list):
+    """Lista de LigaOffer + ressalvas da coleta (vao p/ o topo da entrega)."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.notes: list[str] = []
+        self.oldest_price_at: str | None = None
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -766,6 +940,34 @@ def _editions_url() -> str:
     return f"{LIGA_BASE}/?view=cards/search"
 
 
+def _list_set_cards(session, edid: str, ed_code: str) -> ListingCards:
+    """Lista as cartas do set; tenta de novo (com espera) antes de desistir."""
+    for attempt in range(1, LISTING_ATTEMPTS + 1):
+        try:
+            html = session.fetch(
+                _listing_url(edid, ed_code),
+                wait_selector='a[href*="view=cards/card"]',
+                scroll_count_selector="div.card-item",
+            )
+            cards = parse_listing_cards(html, ed_code)
+            if cards:
+                return cards
+            evidence = session._save_debug(f"listing_vazia_{ed_code}")
+            raise LigaDomChangedError(
+                f"Listagem do set {ed_code} carregou mas nenhuma carta foi "
+                f"encontrada (DOM mudou?). Evidencia: {evidence}"
+            )
+        except Exception as exc:
+            if attempt == LISTING_ATTEMPTS:
+                raise
+            logger.warning("Set %s: listagem falhou (%s), tentando de novo.",
+                           ed_code, type(exc).__name__)
+            session.recycle()
+            time.sleep(_cf_cooldown_seconds(attempt)
+                       if isinstance(exc, LigaBlockedError) else 3)
+    raise AssertionError("inalcancavel")
+
+
 def collect_live(
     sets: dict[str, str],
     min_price: float = 50.0,
@@ -782,7 +984,11 @@ def collect_live(
 
     ``sets`` e um dict codigo->nome EN (ver ``resolve_sets``).
     """
-    state = ScanState(state_path, resume=resume)
+    state = ScanState(state_path, resume=resume, min_price=min_price)
+    missing_sets: list[str] = []
+    failed_sets: list[str] = []
+    cut_sets: list[str] = []
+    other_edition: list[str] = []
     session = _ChromeSession(profile_dir=profile_dir, headless=headless)
     pages_fetched = 0
 
@@ -817,21 +1023,25 @@ def collect_live(
                     "(edid ausente) — pulando. Confirme o codigo ed= na Liga.",
                     ed_code,
                 )
+                missing_sets.append(ed_code)
                 continue
             logger.info("=== Set %s (%s) [edid=%s] — listando cartas (infinite scroll)...", ed_code, set_name, edid)
-            listing_html = session.fetch(
-                _listing_url(edid, ed_code),
-                wait_selector='a[href*="view=cards/card"]',
-                scroll_count_selector="div.card-item",
-            )
+            try:
+                cards = _list_set_cards(session, edid, ed_code)
+            except Exception as exc:
+                # Um set que nao abre nao derruba os outros: antes a coleta
+                # inteira morria aqui e nada era entregue.
+                logger.warning("Set %s: listagem falhou (%s: %s) — seguindo para o "
+                               "proximo set.", ed_code, type(exc).__name__, exc)
+                failed_sets.append(ed_code)
+                last_listing_error = exc
+                session.recycle()
+                continue
             pages_fetched += 1
-            cards = parse_listing_cards(listing_html, ed_code)
-            if not cards:
-                evidence = session._save_debug(f"listing_vazia_{ed_code}")
-                raise LigaDomChangedError(
-                    f"Listagem do set {ed_code} carregou mas nenhuma carta foi "
-                    f"encontrada (DOM mudou?). Evidencia: {evidence}"
-                )
+            if not getattr(session, "scroll_complete", True):
+                cut_sets.append(ed_code)
+            if cards.other_set:
+                other_edition.append(f"{cards.other_set} em {ed_code}")
             if max_cards_per_set:
                 cards = cards[:max_cards_per_set]
             logger.info("Set %s: %d cartas na listagem.", ed_code, len(cards))
@@ -848,6 +1058,7 @@ def collect_live(
                     continue
 
                 offer = None
+                undecoded: list[SellerOffer] = []
                 status = "falha"
                 err_hits = 0   # falhas genericas (2 tentativas)
                 cf_hits = 0    # bloqueios de CF (CF_CARD_RETRIES c/ cooldown)
@@ -855,17 +1066,30 @@ def collect_live(
                     try:
                         if pages_fetched and pages_fetched % recycle_every == 0:
                             session.recycle()
-                        session.fetch(
+                        first_html = session.fetch(
                             card.url,
                             wait_selector="div.store",
                             scroll_count_selector="div.store",
                         )
                         pages_fetched += 1
+                        if (card.max_brl is not None
+                                and _soup(first_html).select_one("div.store") is None):
+                            # A listagem mostra preco, logo ha vendedor: pagina
+                            # vazia e carga que falhou, nao "sem oferta EN+NM".
+                            raise LigaDomChangedError(
+                                "pagina da carta veio sem nenhum vendedor")
                         # Filtro 'Ingles' OBRIGATORIO: surfa as ofertas EN
                         # (AJAX) que o load inicial nao traz.
-                        session.apply_en_filter()
+                        en_filter_ok = session.apply_en_filter()
                         session._scroll_until_stable("div.store")
                         card_html = session.page.content()
+                        for _ in range(EN_FILTER_EXTRA_WAITS):
+                            if not en_filter_ok or en_filter_applied(card_html):
+                                break
+                            time.sleep(EN_FILTER_WAIT_S)   # AJAX lento
+                            session._scroll_until_stable("div.store")
+                            card_html = session.page.content()
+                        en_filter_ok = en_filter_ok and en_filter_applied(card_html)
                         # Linhas AJAX usam preco anti-scraping → decoder.
                         class_map: dict[str, str] = {}
                         if "price-with-image" in card_html:
@@ -874,12 +1098,17 @@ def collect_live(
                             )
                         seller_offers = parse_seller_offers(card_html, class_map)
                         best = pick_buy_offer(seller_offers)
+                        undecoded = [
+                            o for o in seller_offers
+                            if o.is_en and o.is_nm and o.price_brl is None
+                            and not o.auction and not o.other_product
+                        ]
                         if best is None:
-                            undecoded = [
-                                o for o in seller_offers
-                                if o.is_en and o.is_nm and o.price_brl is None
-                            ]
-                            if undecoded:
+                            if not en_filter_ok:
+                                # sem o filtro a pagina so traz ~16 vendedores
+                                # (quase todos PT): "sem EN" nao e conclusao.
+                                status = "filtro_en_ausente"
+                            elif undecoded:
                                 status = "preco_nao_decodificado"
                                 logger.warning(
                                     "[%d/%d] %s (#%s): %d oferta(s) EN+NM com preco "
@@ -956,7 +1185,8 @@ def collect_live(
                         )
                 else:
                     consecutive_cf = 0
-                state.mark(ed_code, card.url, status, offer)
+                state.mark(ed_code, card.url, status, offer,
+                           unreadable=len(undecoded) if status == "ok" else 0)
                 if delay_between_cards_s:
                     time.sleep(delay_between_cards_s)
 
@@ -968,7 +1198,24 @@ def collect_live(
     finally:
         session.close()
 
-    offers = state.offers()
+    if failed_sets and len(failed_sets) + len(missing_sets) == len(sets):
+        # nenhum set abriu: isso e falha, nao "nenhuma oferta"
+        raise last_listing_error
+    if not failed_sets:   # com set por ler, o --resume continua desta coleta
+        state.finish()
+    offers = state.offers(sets)
+    if failed_sets:
+        offers.notes.append("Set(s) que não abriram na Liga, fora desta tabela: "
+                            + ", ".join(failed_sets) + ". Rode de novo com --resume.")
+    if other_edition:
+        offers.notes.append("Carta(s) listadas no set mas com código de outra edição, "
+                            "ignoradas: " + ", ".join(other_edition) + ".")
+    if cut_sets:
+        offers.notes.append("A lista de cartas pode ter vindo cortada em: "
+                            + ", ".join(cut_sets) + ".")
+    if missing_sets:
+        offers.notes.append("Set(s) não encontrados na Liga, fora desta tabela: "
+                            + ", ".join(missing_sets) + ".")
     logger.info("Coleta concluida: %d ofertas EN+NM no total.", len(offers))
     return offers
 
@@ -989,4 +1236,9 @@ def write_offers_csv(offers: list[LigaOffer], path: Path = DEFAULT_CSV_PATH) -> 
                 [o.card_name, o.set_name, f"{o.price_brl:.2f}", o.url,
                  o.condition, o.seller, o.card_number]
             )
+    status_path(path).write_text(json.dumps({
+        "oldest_price_at": (getattr(offers, "oldest_price_at", None)
+                            or datetime.now().isoformat()),
+        "notes": list(getattr(offers, "notes", [])),
+    }, ensure_ascii=False), encoding="utf-8")
     return path

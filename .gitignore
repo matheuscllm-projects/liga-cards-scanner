@@ -227,6 +227,7 @@ reports/*.xlsx
 data/tcgplayer_prices.csv
 data/liga_offers.csv
 data/liga_offers_*.csv
+data/*.status.json
 data/cache/
 
 # TCG reference-resolver script + outputs (resolve_refs.py session artifacts — deal/price data, local only)
@@ -235,7 +236,7 @@ data/asc_ref.json
 data/refs_*.json
 
 # Live collector runtime artifacts (checkpoint + block evidence)
-data/liga_live_state.json
+data/liga_live_state.json*
 data/debug/
 
 # PowerShell runner artifacts

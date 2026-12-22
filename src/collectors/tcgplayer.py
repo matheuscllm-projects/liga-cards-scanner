@@ -35,6 +35,9 @@ MOCK_DATA_PATH = DATA_DIR / "tcgplayer_prices_mock.json"
 DEFAULT_CSV_PATH = DATA_DIR / "tcgplayer_prices.csv"
 
 CSV_REQUIRED_COLUMNS = {"card_name", "set_name", "market_price_usd"}
+# Cada consulta que cai espera ate ~30s; com a API fora do ar um set inteiro
+# levaria horas. Depois disto, para e avisa na entrega.
+MAX_CONSECUTIVE_FAILURES = 5
 
 
 @dataclass
@@ -81,17 +84,31 @@ def fetch_reference_prices(
 
 def _load_pokemontcg(queries: list[tuple]) -> list[TCGReference]:
     # Import tardio: evita custo no caminho mock/csv que e o do CI.
+    from src.collectors import pokemontcg
     from src.collectors.pokemontcg import fetch_price
 
+    pokemontcg.failed_queries.clear()
     refs: list[TCGReference] = []
-    for query in queries:
+    down_in_a_row = 0
+    for done, query in enumerate(queries):
+        if down_in_a_row >= MAX_CONSECUTIVE_FAILURES:
+            skipped = len(queries) - done
+            logger.warning("pokemontcg.io fora do ar ou no limite: %d consulta(s) "
+                           "nem tentadas.", skipped)
+            pokemontcg.failed_queries.extend(str(q) for q in queries[done:])
+            break
         card_name, set_name = query[0], query[1]
         card_number = query[2] if len(query) > 2 and query[2] else None
+        failures = len(pokemontcg.failed_queries)
         result = fetch_price(card_name, set_name, card_number=card_number)
-        if result is None and card_number:
+        if (result is None and card_number
+                and len(pokemontcg.failed_queries) == failures):
+            # (se a consulta CAIU, nao cai aqui: traria o preco de outra versao)
             # Fallback: a API pode discordar do numero (promo, sufixo).
             # Tenta sem numero antes de desistir.
             result = fetch_price(card_name, set_name)
+        down_in_a_row = (down_in_a_row + 1
+                         if len(pokemontcg.failed_queries) > failures else 0)
         if result is None:
             logger.info(
                 "pokemontcg.io sem preco para %r / %r (pulado)",
@@ -134,7 +151,7 @@ def _load_csv(path: Path) -> list[TCGReference]:
         )
 
     refs: list[TCGReference] = []
-    with path.open(encoding="utf-8", newline="") as fp:
+    with path.open(encoding="utf-8-sig", newline="") as fp:
         # Ignora linhas de comentario antes do reader processar o header.
         rows = (line for line in fp if line.strip() and not line.lstrip().startswith("#"))
         reader = csv.DictReader(rows)

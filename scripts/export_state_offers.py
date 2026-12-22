@@ -13,21 +13,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.collectors.liga_live import DEFAULT_CSV_PATH, DEFAULT_STATE_PATH, write_offers_csv
-from src.collectors.liga_pokemon import LigaOffer
+from src.collectors.liga_live import (
+    DEFAULT_CSV_PATH, DEFAULT_STATE_PATH, ScanState, write_offers_csv)
 
 
 def main() -> int:
-    state = json.loads(Path(DEFAULT_STATE_PATH).read_text(encoding="utf-8"))
-    offers: list[LigaOffer] = []
-    for set_code, set_state in state.get("sets", {}).items():
-        for card_state in set_state.get("cards", {}).values():
-            raw = card_state.get("offer")
-            if card_state.get("status") == "ok" and raw:
-                offers.append(LigaOffer(**raw))
+    state = ScanState(DEFAULT_STATE_PATH)
+    state.data = json.loads(Path(DEFAULT_STATE_PATH).read_text(encoding="utf-8"))
+    offers = state.offers()   # traz junto os avisos do que nao foi lido
     if not offers:
         print("Nenhuma oferta 'ok' no checkpoint — nada exportado.", file=sys.stderr)
         return 1
+    if not state.data.get("finished"):
+        offers.notes.append("COLETA PARCIAL: scan interrompido, faltam cartas da Liga.")
     path = write_offers_csv(offers, DEFAULT_CSV_PATH)
     print(f"{len(offers)} ofertas exportadas do checkpoint para {path}")
     return 0

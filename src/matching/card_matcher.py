@@ -42,6 +42,9 @@ SET_WEIGHT = 0.3
 # a ref e de OUTRA versao do mesmo nome (regular vs SIR) — margem pode estar
 # inflada/deflacionada. < 1.0 manda a linha pro bucket "validar manualmente".
 CROSS_NUMBER_SCORE = 0.8
+# Mesmo set e mesmo numero, nome escrito diferente: e a mesma carta, mas o nome
+# pede conferencia — bucket "validar manualmente".
+SET_NUMBER_SCORE = 0.9
 
 
 class MatchResult(list):
@@ -52,6 +55,8 @@ class MatchResult(list):
         super().__init__(*a)
         self.discards = {"sem_preco_liga": 0, "sem_match": 0,
                          "sem_referencia_valida": 0}
+        self.notes: list[str] = []   # ressalvas da coleta, no topo da entrega
+        self.unpriced: list[LigaOffer] = []   # ofertas reais sem preco de referencia
 
 
 @dataclass
@@ -69,6 +74,13 @@ class Comparison:
     match_score: float = 1.0
     card_number: str = ""  # numero da carta no set (ex. "156"); p/ a coluna Carta
     roi_percent: float | None = None  # (ref-compra)/compra; so informativo
+
+
+# Palavras que mudam a CARTA, nao a grafia: Pikachu, Pikachu V e Pikachu VMAX
+# sao tres cartas com precos muito diferentes.
+_CARD_KIND_TOKENS = {"ex", "gx", "v", "vmax", "vstar", "vunion", "break", "prime"}
+# Nome parecido nunca e "match exato", por maior que seja a nota.
+FUZZY_MAX_SCORE = 0.99
 
 
 def _normalized_key(card_name: str, set_name: str) -> tuple[str, str]:
@@ -115,19 +127,46 @@ def _combined_score(
 
 def _find_best_fuzzy(
     offer_key: tuple[str, str],
-    index: dict[tuple[str, str], TCGReference],
+    offer_number: str,
+    refs: list[tuple[tuple[str, str], TCGReference]],
     threshold: float,
 ) -> tuple[TCGReference | None, float]:
     best_ref: TCGReference | None = None
     best_score = 0.0
-    for cand_key, ref in index.items():
-        score = _combined_score(offer_key, cand_key)
+    for cand_key, ref in refs:
+        # Nome parecido + numero diferente = OUTRA carta ("Charizard 4" x
+        # "Charizard ex 125"): nao serve de referencia nem p/ "validar".
+        ref_number = normalize_card_number(ref.card_number)
+        if offer_number and ref_number and offer_number != ref_number:
+            continue
+        if (_CARD_KIND_TOKENS & set(offer_key[0].split())
+                != _CARD_KIND_TOKENS & set(cand_key[0].split())):
+            continue
+        score = min(FUZZY_MAX_SCORE, _combined_score(offer_key, cand_key))
         if score > best_score:
             best_score = score
             best_ref = ref
     if best_score >= threshold:
         return best_ref, best_score
     return None, best_score
+
+
+def _gallery_ref(
+    offer_key: tuple[str, str], offer_number: str,
+    refs: list[tuple[tuple[str, str], TCGReference]],
+) -> TCGReference | None:
+    """Galerias (TG05, GG44, SV049): a Liga lista dentro do set principal, a API
+    como set proprio ("Crown Zenith Galarian Gallery"). Mesmo nome + mesmo numero
+    com prefixo + set contido no outro = a mesma carta. Antes caia na carta comum
+    de mesmo nome (outro preco) ou em fuzzy."""
+    if not offer_number[:1].isalpha():
+        return None
+    want = set(offer_key[1].split())
+    found = [ref for key, ref in refs
+             if key[0] == offer_key[0]
+             and normalize_card_number(ref.card_number) == offer_number
+             and want and want <= set(key[1].split())]
+    return found[0] if found else None
 
 
 def match_cards(
@@ -138,9 +177,17 @@ def match_cards(
     min_margin: float = MIN_MARGIN_PERCENT,
     fuzzy_threshold: float = FUZZY_MATCH_THRESHOLD,
 ) -> MatchResult:
-    index: dict[tuple[str, str], TCGReference] = {
-        _normalized_key(ref.card_name, ref.set_name): ref
-        for ref in tcg_references
+    keyed_refs = [(_normalized_key(ref.card_name, ref.set_name), ref)
+                  for ref in tcg_references]
+    # Varias versoes do mesmo nome: vale a MAIS BARATA (conservador). Antes
+    # valia a ultima da lista, ou seja, a ordem das ofertas mudava a margem.
+    index: dict[tuple[str, str], TCGReference] = {}
+    for key, ref in keyed_refs:
+        if key not in index or 0 < ref.price_usd < index[key].price_usd:
+            index[key] = ref
+    index_by_set_number = {
+        (key[1], normalize_card_number(ref.card_number)): ref
+        for key, ref in keyed_refs if ref.card_number
     }
     # Indice por numero (camada 1): so refs que informam card_number.
     # Numero NORMALIZADO ("009" -> "9"): Liga zero-padda, pokemontcg.io nao —
@@ -171,6 +218,11 @@ def match_cards(
         offer_number_norm = normalize_card_number(offer_number)
         if offer_number_norm:
             ref = index_by_number.get((*offer_key, offer_number_norm))
+            if ref is None:
+                ref = _gallery_ref(offer_key, offer_number_norm, keyed_refs)
+            if ref is None:
+                ref = index_by_set_number.get((offer_key[1], offer_number_norm))
+                score = SET_NUMBER_SCORE if ref is not None else 1.0
         if ref is None:
             ref = index.get(offer_key)
             if (
@@ -184,9 +236,11 @@ def match_cards(
                 # nao e match exato — preco pode ser de versao mais cara.
                 score = CROSS_NUMBER_SCORE
         if ref is None:
-            ref, score = _find_best_fuzzy(offer_key, index, fuzzy_threshold)
+            ref, score = _find_best_fuzzy(
+                offer_key, offer_number_norm, keyed_refs, fuzzy_threshold)
             if ref is None:
                 comparisons.discards["sem_match"] += 1
+                comparisons.unpriced.append(offer)
                 continue
 
         price_tcg_brl = convert_usd_to_brl(ref.price_usd, exchange_rate)
@@ -195,6 +249,7 @@ def match_cards(
             logger.warning("Oferta %r ignorada: referencia TCG nao positiva.",
                            offer.card_name)
             comparisons.discards["sem_referencia_valida"] += 1
+            comparisons.unpriced.append(offer)
             continue
         approved = is_approved(offer.price_brl, margin, min_price, min_margin)
         comparisons.append(

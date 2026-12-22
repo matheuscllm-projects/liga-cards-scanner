@@ -95,7 +95,8 @@ def carta_label(name: str, number: str = "") -> str:
     Estilo MYP: sem `#`. Se o numero ja esta contido no nome, nao duplica."""
     name = (name or "").strip()
     num = (number or "").strip()
-    if num and num not in name:
+    # palavra inteira: "2" esta em "Porygon2" mas nao e o numero da carta
+    if num and num not in name.replace("(", " ").replace(")", " ").replace("/", " ").replace("#", " ").split():
         return f"{name} {num}"
     return name
 
@@ -185,11 +186,15 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
             f"{d.get('sem_referencia_valida', 0)} · sem preço Liga válido: "
             f"{d.get('sem_preco_liga', 0)} · sem match: {d.get('sem_match', 0)}"
         )
+    for note in getattr(items, "notes", None) or []:
+        lines.append("")
+        lines.append("> ⚠️ " + str(note).replace("\n", " "))
     lines.append("")
 
+    unpriced = getattr(items, "unpriced", None) or []
     if not items:
         lines.append("_Nenhuma oferta comparada._")
-        return "\n".join(lines)
+        return "\n".join(lines + _unpriced_section(unpriced))
 
     lines.append("## 🟢 Aprovados (match exato)")
     lines.append("")
@@ -218,4 +223,20 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
         lines.append("")
         lines.extend(_bucket(rejected, bold_margin=False, with_match=True))
 
-    return "\n".join(lines)
+    return "\n".join(lines + _unpriced_section(unpriced))
+
+
+def _unpriced_section(offers: list) -> list[str]:
+    """Ofertas reais sem preco de referencia: sem margem calculavel, mas visiveis
+    (antes sumiam numa contagem e uma carta barata passava despercebida)."""
+    if not offers:
+        return []
+    lines = ["", "## ❔ Sem preço de referência (margem não calculada)", "",
+             _HEADER, _SEP]
+    for i, o in enumerate(sorted(offers, key=lambda o: o.price_brl), 1):
+        link = f"[oferta]({_md_url(o.url)})" if o.url else "—"
+        lines.append("| " + " | ".join([
+            str(i), "n/d", "n/d", fmt_brl(o.price_brl), "n/d", "n/d",
+            _escape(carta_label(o.card_name, o.card_number)), _escape(o.set_name),
+            "—", "NM", "—", link]) + " |")
+    return lines

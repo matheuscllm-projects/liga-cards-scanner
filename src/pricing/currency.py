@@ -16,9 +16,17 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 DEFAULT_USD_BRL_RATE = 5.20
+# Fora disto a entrega avisa (ex.: "52" no lugar de "5.2" aprovaria tudo).
+PLAUSIBLE_RATE = (3.0, 10.0)
 LIVE_RATE_URL = "https://economia.awesomeapi.com.br/json/last/USD-BRL"
 LIVE_RATE_TIMEOUT = 8
 USER_AGENT = "liga-pokemon-scanner/0.1"
+
+
+def _parse_rate(raw: str) -> float:
+    """Aceita "5.35" e "5,35" (como se escreve aqui): a virgula era tratada como
+    erro e a margem saia no cambio fixo."""
+    return float(raw.replace(",", "."))
 
 
 def get_exchange_rate() -> float:
@@ -32,14 +40,36 @@ def get_exchange_rate() -> float:
         logger.warning("AwesomeAPI indisponivel; usando fallback %.2f", DEFAULT_USD_BRL_RATE)
         return DEFAULT_USD_BRL_RATE
     try:
-        rate = float(raw)
+        rate = _parse_rate(raw)
     except ValueError:
         logger.warning("LIGA_USD_BRL_RATE=%r invalido; usando fallback %.2f", raw, DEFAULT_USD_BRL_RATE)
         return DEFAULT_USD_BRL_RATE
-    if not rate > 0:  # rejeita 0, negativo e NaN — cambio nao positivo corromperia toda margem
+    if not 0 < rate < float("inf"):  # rejeita 0, negativo, NaN e infinito — cambio nao positivo corromperia toda margem
         logger.warning("LIGA_USD_BRL_RATE=%r nao positivo; usando fallback %.2f", raw, DEFAULT_USD_BRL_RATE)
         return DEFAULT_USD_BRL_RATE
     return rate
+
+
+def exchange_rate_warning(rate: float) -> str:
+    """Aviso p/ a entrega quando a margem saiu do cambio fixo 5.20 sem ninguem
+    ter pedido: env ausente/invalida ou cotacao ao vivo fora do ar. '' se ok."""
+    raw = os.environ.get("LIGA_USD_BRL_RATE", "").strip()
+    if not PLAUSIBLE_RATE[0] <= rate <= PLAUSIBLE_RATE[1]:
+        return (f"Câmbio de R${rate:.2f} por dólar parece erro de digitação: confira "
+                "antes de usar as margens.")
+    if rate != DEFAULT_USD_BRL_RATE:
+        return ""
+    if raw.lower() == "auto":
+        why = "a cotação ao vivo falhou"
+    else:
+        try:
+            if _parse_rate(raw) == rate:
+                return ""       # taxa escolhida pelo operador
+        except ValueError:
+            pass
+        why = "nenhuma cotação foi definida"
+    return (f"Câmbio FIXO de R${rate:.2f} por dólar ({why}): não é a cotação de "
+            "hoje e muda todas as margens.")
 
 
 def _fetch_live_rate() -> float | None:

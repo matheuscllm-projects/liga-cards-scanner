@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (204 testes verificados em 2026-08-12)
+python -m pytest -q       # suíte de testes (272 testes verificados em 2026-12-22)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -95,7 +95,9 @@ Flags do `collect_liga_live.py` (verificadas no argparse):
 
 - `--sets` (obrigatória) — códigos de set da Liga (ex.: `PRE SSP`); aceita
   também a forma `CODIGO=Nome Em Ingles` para set fora do mapa conhecido.
-- `--resume` — retoma do checkpoint (`data/liga_live_state.json`).
+- `--resume` — retoma a coleta EM ANDAMENTO (`data/liga_live_state.json`): tenta de
+  novo as cartas não lidas e as lidas há mais de 12h; checkpoint de outro piso ou de
+  coleta já terminada recomeça do zero (nunca preço velho como atual).
 - `--max-cards N` — limita às N primeiras cartas de cada set (smoke/teste).
 - `--min-price` — piso em R$ do pré-filtro da listagem (default `50.0`).
 - `--headless` — Chrome invisível (AVISO: o Cloudflare costuma barrar headless;
@@ -147,7 +149,8 @@ Desde 2026-07-02 a entrega é o **formato padrão da frota** (espelho do
 1. **🟢 Aprovados (match exato)** — margem em **negrito**:
    `| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |`
 2. **⚠️ Aprovados com match fuzzy (validar manualmente)** — mesmas colunas + `Match` (score); o caveat fica no título da seção (padrão MYP), não numa coluna Nota.
-3. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
+3. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
+4. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
 
 - **Carta** = nome **+ número**, SEM `#` (ex. `Umbreon ex 161`, estilo MYP). O número vem de `Comparison.card_number`; sem número, só o nome; não duplica se já está no nome.
 - **Dif** = lucro bruto em R$ (`TCG R$ − Liga R$`).
@@ -254,7 +257,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-204 testes (contagem verificada por `pytest --collect-only -q` em 2026-08-12 —
+272 testes (contagem verificada por `pytest -q` em 2026-12-22 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -538,6 +541,26 @@ item aponta pra ela (fonte única, sem cópia).
 
 Histórico condensado (mais recente primeiro; detalhes normativos nas seções próprias):
 
+- **2026-12-22 (revisão)** — dígito de preço não reconhecido → carta pulada (antes o
+  dígito sumia e o preço encolhia); alterada/assinada/jumbo fora da compra; `--resume`
+  refaz as cartas que falharam e não devolve coleta velha; 429 da pokemontcg.io espera e
+  tenta de novo; API fora do ar não troca a referência por outra versão; galerias
+  (TG/GG/SV) casam com o preço próprio; nome divergente casa por set+número (vai pra
+  "validar"); o topo da entrega lista o que NÃO foi lido, idade da coleta e câmbio fixo.
+  `collect_liga_live.py` sem `LIGA_USD_BRL_RATE` usa o câmbio do dia (`DELIVERY_CHAT.md`).
+  Mesma revisão, 2ª leva: preço em texto só no formato brasileiro (`1089.90` virava
+  R$ 108.990) e por imagem só com centavos; página com 2 sprites decodifica cada vendedor
+  no seu; set antigo considera a variante unlimited (antes só a 1ª edição, inflada); nome
+  parecido nunca é "match exato" e Pikachu ≠ Pikachu ex/V/VMAX; um set que não abre não
+  derruba os outros; oferta sem referência aparece numa seção própria (`n/d`); coleta que
+  falha tira o CSV antigo do caminho (`liga_offers_anterior_*.csv`, sem apagar); modo de
+  exemplo é anunciado no topo da tabela.
+  Segunda revisão independente: filtro Inglês clicado mas sem efeito conta como carta não lida
+  (vendedor de outro idioma ainda visível); qualquer queda da coleta tira o CSV antigo do
+  lugar; checkpoint preso no Windows não derruba o scan; exportação parcial leva os avisos;
+  câmbio fora de 3 a 10 é avisado; CSV do Excel (BOM) é aceito.
+  Regressões em `tests/test_revisao_2026_12_22.py` e `tests/test_revisao_2026_12_22b.py`.
+
 - **#44 (2026-07-06)** — honestidade de câmbio/preço (guard contra câmbio
   não-positivo) + fix de crash cp1252 no Windows.
 - **#42** — sync do skill `/auto` v3.2 da frota (execução segura de runs longos).
@@ -555,6 +578,12 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
 - PRs #15 e #16 mergeados (histórico); `main` funcional, CI verde.
 
 Pendências vivas:
+
+- **Sets depois de Destined Rivals** (Black Bolt, White Flare, Mega Evolution em diante):
+  faltam em `ED_SETS` porque o código `ed=` da Liga não foi confirmado (não inventar). Por
+  ora: `--sets "CODIGO=Nome Em Ingles"`.
+- **Conferir ao vivo no PC (a nuvem não abre a Liga nem a pokemontcg.io):** rótulos reais
+  de "Extra" (alterada/assinada/jumbo) e o número das galerias (TG/GG/SV) na API.
 
 - **🔌 Setup global do Claude Code — RETOMAR NO PC (aberto em 2026-09-14).**
   A receita está mergeada (PR #55 aqui + PR #18 no `scanners-commons`,

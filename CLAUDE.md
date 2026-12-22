@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (309 testes verificados em 2026-12-22)
+python -m pytest -q       # suíte de testes (317 testes verificados em 2026-12-22)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -258,7 +258,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-309 testes (contagem verificada por `pytest -q` em 2026-12-22 —
+317 testes (contagem verificada por `pytest -q` em 2026-12-22 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -355,6 +355,8 @@ src/reporting/
   dá para entender = a versão **mais barata**.
 - **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "validar",
   com o motivo ao lado. O verde nunca depende só do rótulo.
+  Também vai para "validar" quando o rótulo não combina com o preço achado ou outra
+  versão está sem preço no dia.
 - **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
@@ -608,7 +610,9 @@ Pendências vivas:
 - **Conferir ao vivo no PC (a nuvem não abre a Liga nem as tabelas de preço):**
   - códigos de coleção sem `seen_live` em `set_catalog.py` (são os códigos oficiais das
     cartas, ainda não vistos na Liga). Código que não existe na página dá erro naquela
-    coleção; código que é de outra coleção deixa as cartas sem preço, com aviso;
+    coleção; código que é de outra coleção deixa as cartas sem preço, com aviso. A
+    entrega lista os códigos não confirmados usados; confirmado, trocar `_official` por
+    `_live`;
   - rótulos reais de "Extra": alterada/assinada/jumbo e as versões (Master Ball, Reverse);
   - número das galerias (TG/GG/SV).
 

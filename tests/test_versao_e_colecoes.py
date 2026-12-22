@@ -89,6 +89,28 @@ def test_acabamento_da_oferta_escolhe_a_versao(finish, usd, score, variant):
     assert got.ref.source == "tcgcsv" and got.ref.url.startswith("https://tcg/")
 
 
+@pytest.mark.parametrize("finish, cards", [
+    # a comum sem preco hoje: a Poke Ball barata ainda segura a Master Ball
+    ("Master Ball", [("Umbreon", {"Holofoil": None}),
+                     ("Umbreon (Poke Ball Pattern)", {"Holofoil": 10.0}),
+                     ("Umbreon (Master Ball Pattern)", {"Holofoil": 80.0})]),
+    # nenhuma outra versao com preco: nao ha com que comparar
+    ("Master Ball", [("Umbreon", {"Holofoil": None}),
+                     ("Umbreon (Master Ball Pattern)", {"Holofoil": 80.0})]),
+    # a versao especial vale MENOS que a comum
+    ("", [("Umbreon", {"Holofoil": 28.0}), ("Umbreon (Metal Card)", {"Holofoil": 22.0})]),
+    # o reverse e um produto a parte e a comum so tem "Normal"
+    ("Reverse Foil", [("Umbreon", {"Normal": 1.0}),
+                      ("Umbreon (Poke Ball)", {"Reverse Holofoil": 5.0})]),
+    ("Foil", [("Umbreon", {"Normal": 1.0}),
+              ("Umbreon (Poke Ball)", {"Reverse Holofoil": 5.0})]),
+])
+def test_na_duvida_da_versao_nunca_vira_match_exato(finish, cards):
+    table = _set(*[(n, "059/131", subs) for n, subs in cards])
+    got = _one(_umbreon(finish), {23821: table})
+    assert got.score == 0.9 and got.note
+
+
 def test_mesmo_nome_com_ex_nao_se_mistura():
     assert _one(_umbreon(number="161", name="Umbreon ex")).ref.price_usd == 900.0
     assert _one(_umbreon(number="999")) is None
@@ -245,6 +267,25 @@ def test_dois_rotulos_da_mesma_versao_viram_uma_linha():
     assert "repetidas da mesma versão, mais caras: 2" in build_markdown(out, 5.0)
 
 
+def test_linha_certa_nao_some_atras_da_que_pede_conferencia():
+    offers = [LigaOffer("Umbreon ex", PRE, p, "https://liga/x", card_number="161", finish=f)
+              for p, f in ((3000.0, ""), (2500.0, "Galáxia"))]
+    res = resolve_offers(offers, FakeSource({23821: UMBREON}))
+    out = match_cards(offers, [], 5.0, resolved=res.by_offer)
+    assert {(c.price_liga_brl, c.match_score) for c in out} == {(3000.0, 1.0), (2500.0, 0.9)}
+
+
+@pytest.mark.parametrize("day, warns", [("2020-01-01", True), (None, False)])
+def test_tabela_parada_avisa(monkeypatch, day, warns):
+    from datetime import datetime
+    day = day or datetime.now().strftime("%Y-%m-%d")
+    source = FakeSource({23821: UMBREON})
+    source.prices_date = lambda: day
+    monkeypatch.setattr(tcgcsv, "TcgCsv", lambda: source)
+    out = main_module._match_by_version([_umbreon()], 5.0)
+    assert any("parada desde" in n for n in out.notes) == warns
+
+
 def test_checkpoint_antigo_com_uma_oferta_continua_valendo(tmp_path):
     st = ScanState(tmp_path / "s.json")
     st.mark("PRE", "u", "ok", LigaOffer("A", PRE, 60.0, "u"))
@@ -301,7 +342,7 @@ EDITIONS = ('<a href="/?view=cards/search&card=edid=773%20ed=CRI">Chaos Rising</
 
 def test_aviso_de_edicao_nova_na_liga():
     got = newer_editions(parse_editions(EDITIONS), parse_edition_names(EDITIONS))
-    assert got == ["NVE (Nova Era)", "ESA (Escuridão Absoluta)"]
+    assert got == ["NVE (Nova Era)"]   # Escuridão Absoluta já está na lista, pelo nome
     assert newer_editions({"ZZZ": "9"}, {}) == []      # sem ponto de comparacao
 
 
@@ -312,6 +353,7 @@ def test_set_pedido_pelo_nome():
     assert find_code_by_name("Pitch Black", names) == "ESA"
     assert find_code_by_name("Nova Era", names) == "NVE"
     assert find_code_by_name("Inexistente", names) is None
+    assert find_code_by_name("Mega Evolution", {"MEP": "Promos Mega Evolution"}) is None
 
 
 def test_coleta_pelo_nome_e_com_aviso_no_topo(chrome, monkeypatch):
@@ -327,5 +369,6 @@ def test_coleta_pelo_nome_e_com_aviso_no_topo(chrome, monkeypatch):
     out = chrome.collect(resolve_sets(["Pitch Black"]))
     assert [(o.card_name, o.set_name) for o in out] == [("A", "Pitch Black")]
     assert any("EDIÇÃO NOVA na Liga" in n and "NVE" in n for n in out.notes)
+    assert any("ainda não confirmado" in n and "Pitch Black (ESA)" in n for n in out.notes)
     out = chrome.collect(resolve_sets(["30th Celebration", "Pitch Black"]))
     assert any("não encontrados" in n and "30th Celebration" in n for n in out.notes)

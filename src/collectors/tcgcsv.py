@@ -314,13 +314,20 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
     if not price:
         return None, name_ok
 
-    floor = min((c for c in (p.cheapest() for p in {id(p): p for p in
-                [*(standard or same), product]}.values()) if c), default=price)
+    # Trava contra referencia inflada: compara com TODAS as versoes da carta.
+    floor = min((p.cheapest() for p in same if p.cheapest()), default=price)
     label = " · ".join([*(product.qualifiers if product.version_words(text) else ()),
                         *([finish] if finish else [])])
     if price > floor + 0.005:
         notes.append(f"preço da versão {label}; a mais barata vale US${floor:,.2f}, "
                      "confira o acabamento na oferta")
+    elif versioned and any(p.cheapest() is None for p in same):
+        notes.append(f"preço da versão {label}; outra versão está sem preço hoje, "
+                     "confira o acabamento na oferta")
+    elif len(same) > 1 and not versioned and (
+            ("reverse" in words and "reverse" not in finish.lower())
+            or (words & {"foil", "holo"} and finish == "Normal")):
+        notes.append(f"a oferta diz {offer.finish}, mas o preço é da versão {label}")
     ref = TCGReference(card_name=product.base, set_name=offer.set_name, price_usd=price,
                        url=product.url, card_number=offer.card_number or product.number,
                        variant=label, source="tcgcsv")

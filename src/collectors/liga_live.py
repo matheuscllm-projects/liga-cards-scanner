@@ -70,7 +70,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
-from src.collectors.set_catalog import CATALOG, find_by_name
+from src.collectors.set_catalog import BY_CODE, CATALOG, find_by_name
 from src.matching.normalization import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -948,7 +948,7 @@ def find_code_by_name(name: str, edition_names: dict[str, str]) -> str | None:
     if len(exact) == 1:
         return exact[0]
     loose = [c for c, text in edition_names.items()
-             if any(f" {w} " in f" {normalize_text(text)} " for w in wanted)]
+             if "promo" not in normalize_text(text) and any(f" {w} " in f" {normalize_text(text)} " for w in wanted)]
     return loose[0] if len(loose) == 1 else None
 
 
@@ -960,7 +960,8 @@ def newer_editions(editions: dict[str, str], edition_names: dict[str, str]) -> l
     if last is None:
         return []
     fresh = sorted(((int(edid), code) for code, edid in editions.items()
-                    if int(edid) > last and code not in ED_SETS), reverse=True)
+                    if int(edid) > last and code not in ED_SETS
+                    and not find_by_name(edition_names.get(code, ""))), reverse=True)
     return [f"{code} ({edition_names[code]})" if edition_names.get(code) else code
             for _, code in fresh]
 
@@ -1255,6 +1256,13 @@ def collect_live(
     if cut_sets:
         offers.notes.append("A lista de cartas pode ter vindo cortada em: "
                             + ", ".join(cut_sets) + ".")
+    unconfirmed = [f"{name} ({code})" for code, name in sets.items()
+                   if code in editions
+                   and not (code in BY_CODE and BY_CODE[code].seen_live)]
+    if unconfirmed:
+        offers.notes.append(
+            "Código da Liga ainda não confirmado para: " + ", ".join(unconfirmed)
+            + ". Abra um link de oferta e confira se a coleção é essa.")
     if fresh_editions:
         shown = ", ".join(fresh_editions[:8])
         more = len(fresh_editions) - 8

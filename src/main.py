@@ -19,6 +19,7 @@ from src.collectors.tcgplayer import fetch_reference_prices
 from src.matching.card_matcher import Comparison, match_cards
 from src.pricing.currency import exchange_rate_warning, get_exchange_rate
 
+MAX_TABLE_AGE_DAYS = 3   # a tabela e diaria; mais velha que isso, avisa
 REPORTS_DIR = _PROJECT_ROOT / "reports"
 
 
@@ -66,6 +67,11 @@ def _match_by_version(liga, rate: float):
                if found.prices_date else "data não informada")
         comparisons.reference_info = (
             f"Preço de referência: valor de mercado do TCGplayer, tabela diária de {day}.")
+        if found.prices_date and (datetime.now() - datetime.strptime(
+                found.prices_date, "%Y-%m-%d")).days > MAX_TABLE_AGE_DAYS:
+            comparisons.notes.append(
+                f"A tabela de preços do TCGplayer está parada desde {day}: as margens "
+                "podem não valer hoje.")
     return comparisons
 
 

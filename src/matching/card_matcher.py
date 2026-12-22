@@ -177,17 +177,20 @@ def _gallery_ref(
 def _drop_repeated(items: MatchResult) -> None:
     """A mesma carta chega uma vez por acabamento anunciado. Quando dois rotulos
     dao na MESMA versao (uns vendedores marcam "Foil", outros nada), fica so a
-    oferta mais barata."""
+    oferta mais barata. Linha certa e linha a conferir nao se substituem."""
+    def key_of(c: Comparison) -> tuple:
+        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1)
+
     best: dict[tuple, Comparison] = {}
     for c in items:
-        key = (c.liga_url, c.card_number, c.tcg_url, c.variant)
+        key = key_of(c)
         if c.liga_url and (key not in best or c.price_liga_brl < best[key].price_liga_brl):
             best[key] = c
     labels: dict[str, set[str]] = {}
     for c in items:
         labels.setdefault(c.liga_url, set()).add(c.finish)
     kept = [c for c in items if len(labels[c.liga_url]) == 1 or not c.liga_url
-            or best[(c.liga_url, c.card_number, c.tcg_url, c.variant)] is c]
+            or best[key_of(c)] is c]
     items.discards["mesma_versao"] += len(items) - len(kept)
     items[:] = kept
 

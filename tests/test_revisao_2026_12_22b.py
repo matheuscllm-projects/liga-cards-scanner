@@ -266,7 +266,7 @@ def test_coleta_ao_vivo_nunca_usa_preco_de_exemplo(cli, monkeypatch, env):
         monkeypatch.setenv(name, "")
     monkeypatch.setenv("LIGA_TCG_SOURCE", env)
     assert cli([LigaOffer("X", "Y", 60.0, "u")]) == 0
-    assert seen == ["pokemontcg"]
+    assert seen == ["tcgplayer"]
 
 
 # ── achados da segunda revisao ───────────────────────────────────────────

@@ -26,6 +26,10 @@ HUMAN_LABELS = {
     "status": "Status",
     "match_score": "Score",
     "card_number": "Numero",
+    "finish": "Acabamento Liga",
+    "variant": "Versao da referencia",
+    "price_source": "Fonte do preco",
+    "match_note": "Conferir",
 }
 
 CURRENCY_BRL_COLS = {"price_liga_brl", "price_tcg_brl"}

@@ -32,9 +32,13 @@ def run() -> list[Comparison]:
         if tcg_source == "pokemontcg"
         else None
     )
-    tcg = fetch_reference_prices(source=tcg_source, queries=queries)
-    comparisons = match_cards(liga, tcg, rate)
-    comparisons.notes = _run_notes(liga, liga_source, tcg_source, rate)
+    if tcg_source == "tcgplayer":
+        comparisons = _match_by_version(liga, rate)
+    else:
+        tcg = fetch_reference_prices(source=tcg_source, queries=queries)
+        comparisons = match_cards(liga, tcg, rate)
+    comparisons.notes = (_run_notes(liga, liga_source, tcg_source, rate)
+                         + comparisons.notes)
 
     REPORTS_DIR.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -42,6 +46,26 @@ def run() -> list[Comparison]:
     _write_csv(comparisons, REPORTS_DIR / f"report_{stamp}.csv")
     _write_xlsx(comparisons, REPORTS_DIR / f"report_{stamp}.xlsx")
     _print_summary(comparisons, rate)
+    return comparisons
+
+
+def _match_by_version(liga, rate: float):
+    """Referencia na versao certa da carta (tcgcsv); colecao que nao carregar la
+    usa a pokemontcg.io, como antes."""
+    from src.collectors.tcgcsv import resolve_offers
+
+    found = resolve_offers(liga)
+    backup = [(liga[i].card_name, liga[i].set_name, liga[i].card_number)
+              for i in found.leftover]
+    refs = (fetch_reference_prices(source="pokemontcg", queries=list(dict.fromkeys(backup)))
+            if backup else [])
+    comparisons = match_cards(liga, refs, rate, resolved=found.by_offer)
+    comparisons.notes = found.notes
+    if found.by_offer:
+        day = (datetime.strptime(found.prices_date, "%Y-%m-%d").strftime("%d/%m/%Y")
+               if found.prices_date else "data não informada")
+        comparisons.reference_info = (
+            f"Preço de referência: valor de mercado do TCGplayer, tabela diária de {day}.")
     return comparisons
 
 
@@ -54,11 +78,11 @@ def _run_notes(offers, liga_source: str, tcg_source: str, rate: float) -> list[s
     notes = list(getattr(offers, "notes", []))
     if tcg_source == "mock":
         notes.append("Preços de referência de EXEMPLO (fictícios): as margens não "
-                     "valem. Rode com LIGA_TCG_SOURCE=pokemontcg.")
+                     "valem. Rode com LIGA_TCG_SOURCE=tcgplayer.")
     if liga_source == "csv":
         from src.collectors.liga_pokemon import csv_notes
         notes += csv_notes()
-    if tcg_source == "pokemontcg":
+    if tcg_source in ("pokemontcg", "tcgplayer"):
         from src.collectors.pokemontcg import failed_queries
         if failed_queries:
             notes.append(f"{len(failed_queries)} consulta(s) de preço ao TCGplayer "

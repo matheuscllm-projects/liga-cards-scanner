@@ -11,7 +11,7 @@
 
 Scanner de **arbitragem de cards Pokémon (singles)**: compara o preço de oferta
 na **Liga Pokémon** (marketplace BR, em R$) com o preço de referência do
-**TCGplayer** (USD, via API pública pokemontcg.io) e lista os cards com margem
+**TCGplayer** (USD, tabela pública tcgcsv.com, na versão certa da carta) e lista os cards com margem
 bruta ≥ 30% e preço ≥ R$50. Orientação para qualquer sessão Claude Code
 (local ou nuvem) que trabalhe neste repositório.
 
@@ -56,12 +56,12 @@ Erros recorrentes (3 famílias — detalhe no manual):
 2. **Git:** branch ou `main` local defasado por squash-merge PARECE pendência. O teste real de "já mergeado" é `git diff --stat origin/main <branch>` estar vazio (não `git merge-base`).
 3. **Honestidade de preço:** inflação de referência, fallback tratado como real, NM frouxo → sempre validar versão/condição e rotular fallback.
 
-**Este scanner:** referência de preço = pokemontcg.io (**usa `POKEMONTCG_API_KEY` quando presente**; pega o menor `market` entre as variantes; cache 24h em disco) — é a **única fonte real de preço implementada** neste repo (`LIGA_TCG_SOURCE`: mock | csv | pokemontcg | api-stub); chaves = `POKEMONTCG_API_KEY` (CI mock/offline; coleta ao vivo é local, navegador headful).
+**Este scanner:** referência de preço = TCGplayer pela tabela diária gratuita **tcgcsv.com**, na versão da carta (`LIGA_TCG_SOURCE=tcgplayer`; ver § Referência na versão certa); **pokemontcg.io** é a reserva por coleção (**usa `POKEMONTCG_API_KEY` quando presente**; menor `market` entre as variantes; cache 24h em disco); chaves = `POKEMONTCG_API_KEY` (CI mock/offline; coleta ao vivo é local, navegador headful).
 
 ## Propósito do repositório
 
 Compara o preço de oferta na Liga Pokémon (BR, R$) com o preço de referência do
-TCGplayer (USD, pokemontcg.io), converte tudo para BRL e lista os cards
+TCGplayer (USD, tcgcsv.com), converte tudo para BRL e lista os cards
 aprovados ordenados por maior margem:
 
 ```
@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (272 testes verificados em 2026-12-22)
+python -m pytest -q       # suíte de testes (309 testes verificados em 2026-12-22)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -93,8 +93,9 @@ python src/collect_liga_live.py --sets PRE --resume # retoma scan que caiu
 
 Flags do `collect_liga_live.py` (verificadas no argparse):
 
-- `--sets` (obrigatória) — códigos de set da Liga (ex.: `PRE SSP`); aceita
-  também a forma `CODIGO=Nome Em Ingles` para set fora do mapa conhecido.
+- `--sets` (obrigatória) — códigos de set (ex.: `PRE SSP`; lista em
+  `src/collectors/set_catalog.py`) ou o nome em inglês entre aspas (`"Pitch Black"`);
+  aceita também `CODIGO=Nome Em Ingles` para set fora da lista.
 - `--resume` — retoma a coleta EM ANDAMENTO (`data/liga_live_state.json`): tenta de
   novo as cartas não lidas e as lidas há mais de 12h; checkpoint de outro piso ou de
   coleta já terminada recomeça do zero (nunca preço velho como atual).
@@ -136,7 +137,7 @@ tabela que ele imprime:
 python src/collect_liga_live.py --sets PRE
 
 # a partir de um CSV de ofertas já coletado (imprime a mesma tabela):
-LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=pokemontcg python src/main.py
+LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=tcgplayer python src/main.py
 ```
 
 (`python src/main.py` em modo mock também imprime a tabela.)
@@ -226,18 +227,18 @@ barrado pelo Cloudflare). Pontos-chave:
 |---|---|---|
 | `LIGA_USD_BRL_RATE` | `5.20` | float / `auto` (cotação ao vivo AwesomeAPI, fallback 5.20) |
 | `LIGA_OFFERS_SOURCE` | `mock` | `mock` / `csv` / `live` (coleta ao vivo) / `http` (stub) |
-| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number]`; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
+| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish]`; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
 | `LIGA_SETS` | — | códigos de set p/ `live` via env (ex. `PRE,SSP`); a CLI `collect_liga_live.py` é o caminho preferido |
 | `LIGA_LIVE_HEADLESS` | — | `1` = Chrome headless no modo `live` via env (mesmo aviso da flag `--headless`) |
 | `LIGA_LIVE_RESUME` | — | `1` = retoma do checkpoint no modo `live` via env (equivale a `--resume`) |
-| `LIGA_TCG_SOURCE` | `mock` | `mock` / `csv` / `pokemontcg` / `api` (stub) |
+| `LIGA_TCG_SOURCE` | `mock` | `mock` / `csv` / `tcgplayer` (tabela do dia, na versão certa; reserva pokemontcg.io) / `pokemontcg` (menor versão) / `api` (stub). O scan ao vivo já usa `tcgplayer` |
 | `LIGA_TCG_CSV` | `data/tcgplayer_prices.csv` | path — header `card_name,set_name,market_price_usd[,url]` |
 | `LIGA_POKEMONTCG_CACHE_DIR` | `data/cache/pokemontcg` | path / vazio (desabilita cache) |
 
 Caminho de produção manual (você fornece só as ofertas; o preço TCG vem automático):
 
 ```bash
-LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=pokemontcg python src/main.py
+LIGA_OFFERS_SOURCE=csv LIGA_TCG_SOURCE=tcgplayer python src/main.py
 ```
 
 O scanner integrado (repo `integrated-scanner`; pasta local no PC do operador
@@ -257,7 +258,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-272 testes (contagem verificada por `pytest -q` em 2026-12-22 —
+309 testes (contagem verificada por `pytest -q` em 2026-12-22 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -331,6 +332,8 @@ src/collectors/
   liga_pokemon.py        fetch_offers(source) -> LigaOffer.  mock | csv | live | http(stub 403)
   liga_live.py           coletor AO VIVO (patchright + Chrome headful): parsers puros + sessão com recycle + checkpoint
   tcgplayer.py           fetch_reference_prices(source, queries) -> TCGReference.  mock | csv | pokemontcg | api(stub)
+  tcgcsv.py              resolve_offers() — fonte `tcgplayer`: tabela diária do tcgcsv.com, preço da versão da oferta; new_groups() = alarme de coleção nova
+  set_catalog.py         CATALOG: coleções (código da Liga, nome, tabelas do TCGplayer). `seen_live` = código já visto na Liga
   pokemontcg.py          fetch_price() — cliente pokemontcg.io: cache em disco 24h + retry backoff (1/2/4s); escolhe a variante de menor market price
 src/matching/
   card_matcher.py        match_cards() -> Comparison.  exato por número -> exato (chave normalizada) -> fuzzy difflib (nome .7 / set .3, thr .82); ordena por margem. Comparison carrega card_number (p/ a coluna Carta) + match_score (fuzzy => "validar manualmente")
@@ -343,6 +346,24 @@ src/reporting/
   xlsx.py                write_xlsx() — header colorido, formato moeda/%, tinta por status, hyperlinks, freeze panes, autofilter (subproduto local)
 ```
 
+## Referência na versão certa da carta (`LIGA_TCG_SOURCE=tcgplayer`)
+
+- **De onde vem:** `tcgcsv.com`, cópia diária e gratuita dos preços do TCGplayer. Só o
+  preço de mercado (vendas) conta; sem ele, `n/d`. O topo da entrega diz o dia da tabela.
+- **Como escolhe:** coleção + número + nome acham a carta; o campo "Extra" do vendedor
+  (coluna `finish` do CSV) escolhe a versão. Sem "Extra" = versão comum. "Extra" que não
+  dá para entender = a versão **mais barata**.
+- **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "validar",
+  com o motivo ao lado. O verde nunca depende só do rótulo.
+- **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
+  versão especial só entra a partir do piso.
+- **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
+  sem preço e a entrega avisa.
+- **Coleção nova:** a entrega avisa quando a Liga mostra edição mais nova que a mais
+  recente da lista, ou quando o TCGplayer tem coleção fora de `data/tcgplayer_sets.json`.
+  Para silenciar: incluir a coleção em `set_catalog.py` e em `data/tcgplayer_sets.json`.
+- **Reserva:** coleção cuja tabela não carrega usa pokemontcg.io (menor versão), com aviso.
+
 ## Convenções e gotchas
 
 - **Dependências (requirements.txt):** o pipeline de relatório usa `urllib`
@@ -352,8 +373,8 @@ src/reporting/
   (template matching do preço). `requests` e `lxml` seguem fora — **não
   readicionar dependência sem uso real**.
 - **Coletores nunca abortam o pipeline por dado ruim**: pulam a linha inválida com `logger.warning` e seguem.
-- **`http` (Liga) e `api` (TCGplayer) são stubs propositais** — Liga bloqueia clientes não-browser (403) e o TCGplayer oficial exige credenciais. O brief proíbe burlar bloqueios; use `csv` ou `pokemontcg`.
-- **pokemontcg.io**: para cards com várias versões no mesmo set, escolhe a de **menor `market`** (assume que a Liga lista a versão regular).
+- **`http` (Liga) e `api` (TCGplayer) são stubs propositais** — Liga bloqueia clientes não-browser (403) e o TCGplayer oficial exige credenciais. O brief proíbe burlar bloqueios; use `csv`, `tcgplayer` ou `pokemontcg`.
+- **pokemontcg.io** (reserva): para cards com várias versões no mesmo set, escolhe a de **menor `market`** (assume que a Liga lista a versão regular).
 
 ## Fluxo de desenvolvimento e segurança
 
@@ -541,6 +562,11 @@ item aponta pra ela (fonte única, sem cópia).
 
 Histórico condensado (mais recente primeiro; detalhes normativos nas seções próprias):
 
+- **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da
+  oferta (Master Ball, Reverse, 1ª edição...) pela tabela do tcgcsv.com, com
+  pokemontcg.io de reserva; de 27 para 129 coleções; alarme de coleção nova na Liga e no
+  TCGplayer. Regressões em `tests/test_versao_e_colecoes.py`.
+
 - **2026-12-22 (revisão)** — dígito de preço não reconhecido → carta pulada (antes o
   dígito sumia e o preço encolhia); alterada/assinada/jumbo fora da compra; `--resume`
   refaz as cartas que falharam e não devolve coleta velha; 429 da pokemontcg.io espera e
@@ -579,11 +605,12 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
 
 Pendências vivas:
 
-- **Sets depois de Destined Rivals** (Black Bolt, White Flare, Mega Evolution em diante):
-  faltam em `ED_SETS` porque o código `ed=` da Liga não foi confirmado (não inventar). Por
-  ora: `--sets "CODIGO=Nome Em Ingles"`.
-- **Conferir ao vivo no PC (a nuvem não abre a Liga nem a pokemontcg.io):** rótulos reais
-  de "Extra" (alterada/assinada/jumbo) e o número das galerias (TG/GG/SV) na API.
+- **Conferir ao vivo no PC (a nuvem não abre a Liga nem as tabelas de preço):**
+  - códigos de coleção sem `seen_live` em `set_catalog.py` (são os códigos oficiais das
+    cartas, ainda não vistos na Liga). Código que não existe na página dá erro naquela
+    coleção; código que é de outra coleção deixa as cartas sem preço, com aviso;
+  - rótulos reais de "Extra": alterada/assinada/jumbo e as versões (Master Ball, Reverse);
+  - número das galerias (TG/GG/SV).
 
 - **🔌 Setup global do Claude Code — RETOMAR NO PC (aberto em 2026-09-14).**
   A receita está mergeada (PR #55 aqui + PR #18 no `scanners-commons`,

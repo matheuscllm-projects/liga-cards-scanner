@@ -65,11 +65,13 @@ import logging
 import re
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
+from src.collectors.set_catalog import CATALOG, find_by_name
+from src.matching.normalization import normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -110,40 +112,9 @@ def _cf_cooldown_seconds(cf_hits: int, base: int = CF_COOLDOWN_BASE_S) -> int:
     """Cooldown escalonado apos bloqueio de CF: base, 2*base, 3*base... (puro)."""
     return base * max(1, cf_hits)
 
-# Codigo de set da Liga (?ed=XXX) -> nome canonico do set no pokemontcg.io.
-# O coletor emite o nome em INGLES para o matcher casar direto (sem fuzzy).
-# Para um set fora desta lista, use --sets "CODIGO=Nome Em Ingles".
-ED_SETS: dict[str, str] = {
-    # Scarlet & Violet era
-    "SV1": "Scarlet & Violet",   # ed= da Liga p/ o set base (era "SVI", stale)
-    "PAL": "Paldea Evolved",
-    "OBF": "Obsidian Flames",
-    "MEW": "151",
-    "PAR": "Paradox Rift",
-    "PAF": "Paldean Fates",
-    "TEF": "Temporal Forces",
-    "TWM": "Twilight Masquerade",
-    "SFA": "Shrouded Fable",
-    "SCR": "Stellar Crown",
-    "SSP": "Surging Sparks",
-    "PRE": "Prismatic Evolutions",
-    "JTG": "Journey Together",
-    "DRI": "Destined Rivals",
-    # Sword & Shield era (mais procurados)
-    "CRZ": "Crown Zenith",
-    "SIT": "Silver Tempest",
-    "LOR": "Lost Origin",
-    "PGO": "Pokémon GO",
-    "ASR": "Astral Radiance",
-    "BRS": "Brilliant Stars",
-    "FST": "Fusion Strike",
-    "CEL": "Celebrations",
-    "EVS": "Evolving Skies",
-    "CRE": "Chilling Reign",
-    "BST": "Battle Styles",
-    "SHF": "Shining Fates",
-    "VIV": "Vivid Voltage",
-}
+# Codigo de set da Liga (?ed=XXX) -> nome em ingles. A lista mora em
+# set_catalog.py. Para um set fora dela, use --sets "CODIGO=Nome Em Ingles".
+ED_SETS: dict[str, str] = {s.code: s.name for s in CATALOG if s.code}
 
 # Titulos de bandeira que contam como "Ingles" (match EXATO, nao substring:
 # "Portugues / Ingles" e combo e NAO conta como oferta EN).
@@ -200,6 +171,10 @@ class SellerOffer:
     def is_nm(self) -> bool:
         # Invariante dura: match EXATO no texto da celula dedicada.
         return self.condition == "NM"
+
+    @property
+    def finish(self) -> str:
+        return " + ".join(self.extras)
 
     @property
     def other_product(self) -> bool:
@@ -541,6 +516,25 @@ def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:
     return min(eligible, key=lambda o: o.price_brl)
 
 
+def pick_buy_offers(offers: list[SellerOffer], min_price: float = 0.0) -> list[SellerOffer]:
+    """A mais barata de CADA acabamento anunciado, a partir da mais barata de todas.
+
+    So a mais barata escondia oferta boa: uma "Master Ball" de R$ 200 some atras
+    da comum de R$ 5. As outras versoes so entram a partir do piso, porque abaixo
+    dele nao passariam."""
+    best = pick_buy_offer(offers)
+    if best is None:
+        return []
+    out = [best]
+    for finish in dict.fromkeys(o.finish for o in offers):
+        if finish.lower() == best.finish.lower():
+            continue
+        other = pick_buy_offer([o for o in offers if o.finish.lower() == finish.lower()])
+        if other and other.price_brl >= min_price and other not in out:
+            out.append(other)
+    return out
+
+
 # ──────────────────────────────────────────────────────────────────────────
 # Sessao Chrome (patchright) com reciclagem
 # ──────────────────────────────────────────────────────────────────────────
@@ -726,7 +720,7 @@ class _ChromeSession:
 class ScanState:
     """Estado do scan em data/liga_live_state.json.
 
-    Estrutura: {"sets": {"PRE": {"cards": {url: {"status": ..., "offer": {...}}}}}}
+    Estrutura: {"sets": {"PRE": {"cards": {url: {"status": ..., "offers": [{...}]}}}}}
     status: "ok" | "sem_oferta_en_nm" | "abaixo_piso" (definitivos) ou um dos
     RETRY_STATUSES (carta NAO lida: o --resume tenta de novo).
 
@@ -796,20 +790,13 @@ class ScanState:
         return entry is not None and entry["status"] not in self.RETRY_STATUSES
 
     def mark(self, ed_code: str, url: str, status: str,
-             offer: LigaOffer | None = None, unreadable: int = 0):
+             offer: LigaOffer | list[LigaOffer] | None = None, unreadable: int = 0):
         entry: dict = {"status": status, "ts": datetime.now().isoformat()}
         if unreadable:   # ofertas EN+NM ilegiveis ao lado da escolhida
             entry["unreadable"] = unreadable
-        if offer is not None:
-            entry["offer"] = {
-                "card_name": offer.card_name,
-                "set_name": offer.set_name,
-                "price_brl": offer.price_brl,
-                "url": offer.url,
-                "condition": offer.condition,
-                "seller": offer.seller,
-                "card_number": offer.card_number,
-            }
+        if offer:
+            entry["offers"] = [asdict(o) for o in
+                               (offer if isinstance(offer, list) else [offer])]
         self.cards(ed_code)[url] = entry
         self.save()
 
@@ -848,9 +835,11 @@ class ScanState:
             if ed_codes is not None and code not in ed_codes:
                 continue
             for entry in set_entry["cards"].values():
-                o = entry.get("offer")
-                if o:
-                    out.append(LigaOffer(**o))
+                # "offer": checkpoint gravado antes de haver um por acabamento
+                found = entry.get("offers") or ([entry["offer"]] if entry.get("offer") else [])
+                if found:
+                    o = found[0]
+                    out.extend(LigaOffer(**x) for x in found)
                     read_at.append(entry["ts"])
                     if entry.get("unreadable"):
                         maybe_cheaper.append(
@@ -886,6 +875,10 @@ class OfferList(list):
 # Orquestracao
 # ──────────────────────────────────────────────────────────────────────────
 
+# Marca o set pedido pelo nome, cujo codigo da Liga ainda nao e conhecido.
+BY_NAME_PREFIX = "?"
+
+
 def resolve_sets(specs: list[str]) -> dict[str, str]:
     """['PRE', 'XYZ=Custom Set'] -> {'PRE': 'Prismatic Evolutions', 'XYZ': 'Custom Set'}."""
     out: dict[str, str] = {}
@@ -899,6 +892,10 @@ def resolve_sets(specs: list[str]) -> dict[str, str]:
             continue
         code = spec.upper()
         if code not in ED_SETS:
+            info = find_by_name(spec)
+            if info:   # pediu pelo nome; sem codigo conhecido, acha na pagina
+                out[info.code or BY_NAME_PREFIX + info.name] = info.name
+                continue
             known = ", ".join(sorted(ED_SETS))
             raise ValueError(
                 f"Set {code!r} desconhecido. Conhecidos: {known}. "
@@ -929,6 +926,43 @@ def parse_editions(html: str) -> dict[str, str]:
     for edid, code in _EDICAO_RE.findall(html or ""):
         out[code.upper()] = edid
     return out
+
+
+def parse_edition_names(html: str) -> dict[str, str]:
+    """{CODIGO_UPPER: texto do link} da pagina de edicoes."""
+    out: dict[str, str] = {}
+    for a in _soup(html or "").select('a[href*="edid="]'):
+        m = _EDICAO_RE.search(a.get("href") or "")
+        text = a.get_text(" ", strip=True)
+        if m and text:
+            out[m.group(2).upper()] = text
+    return out
+
+
+def find_code_by_name(name: str, edition_names: dict[str, str]) -> str | None:
+    """Codigo da Liga cujo link traz o nome do set (ingles ou portugues). So vale
+    se for um unico: "Mega Evolution" tambem aparece em promos."""
+    info = find_by_name(name)
+    wanted = {normalize_text(n) for n in ((info.name, *info.aliases) if info else (name,))}
+    exact = [c for c, text in edition_names.items() if normalize_text(text) in wanted]
+    if len(exact) == 1:
+        return exact[0]
+    loose = [c for c, text in edition_names.items()
+             if any(f" {w} " in f" {normalize_text(text)} " for w in wanted)]
+    return loose[0] if len(loose) == 1 else None
+
+
+def newer_editions(editions: dict[str, str], edition_names: dict[str, str]) -> list[str]:
+    """Edicoes da Liga mais novas que a ultima que o scanner conhece e fora da
+    lista. O edid cresce com o tempo, entao maior = cadastrada depois."""
+    last = max((int(editions[s.code]) for s in CATALOG
+                if s.seen_live and s.code in editions), default=None)
+    if last is None:
+        return []
+    fresh = sorted(((int(edid), code) for code, edid in editions.items()
+                    if int(edid) > last and code not in ED_SETS), reverse=True)
+    return [f"{code} ({edition_names[code]})" if edition_names.get(code) else code
+            for _, code in fresh]
 
 
 def _listing_url(edid: str, ed_code: str) -> str:
@@ -1009,6 +1043,12 @@ def collect_live(
                 f"(DOM mudou?). Evidencia: {evidence}"
             )
         logger.info("%d edicoes mapeadas (codigo->edid).", len(editions))
+        edition_names = parse_edition_names(editions_html)
+        fresh_editions = newer_editions(editions, edition_names)
+        # Codigo que a Liga nao tem (ou que nao conhecemos): procura pelo nome.
+        sets = {code if code in editions
+                else find_code_by_name(name, edition_names) or code: name
+                for code, name in sets.items()}
 
         consecutive_cf = 0  # cartas seguidas puladas por bloqueio de CF
 
@@ -1023,7 +1063,8 @@ def collect_live(
                     "(edid ausente) — pulando. Confirme o codigo ed= na Liga.",
                     ed_code,
                 )
-                missing_sets.append(ed_code)
+                missing_sets.append(set_name if ed_code.startswith(BY_NAME_PREFIX)
+                                    else ed_code)
                 continue
             logger.info("=== Set %s (%s) [edid=%s] — listando cartas (infinite scroll)...", ed_code, set_name, edid)
             try:
@@ -1057,7 +1098,7 @@ def collect_live(
                     skipped_floor += 1
                     continue
 
-                offer = None
+                offer: list[LigaOffer] = []
                 undecoded: list[SellerOffer] = []
                 status = "falha"
                 err_hits = 0   # falhas genericas (2 tentativas)
@@ -1123,15 +1164,16 @@ def collect_live(
                                     i, len(cards), card.name, card.number, len(seller_offers),
                                 )
                         else:
-                            offer = LigaOffer(
+                            offer = [LigaOffer(
                                 card_name=card.name,
                                 set_name=set_name,
-                                price_brl=best.price_brl,
+                                price_brl=o.price_brl,
                                 url=card.url,
                                 condition="NM",
-                                seller=best.seller,
+                                seller=o.seller,
                                 card_number=card.number,
-                            )
+                                finish=o.finish,
+                            ) for o in pick_buy_offers(seller_offers, min_price)]
                             status = "ok"
                             logger.info(
                                 "[%d/%d] %s (#%s): EN+NM R$ %.2f (%s)",
@@ -1213,6 +1255,13 @@ def collect_live(
     if cut_sets:
         offers.notes.append("A lista de cartas pode ter vindo cortada em: "
                             + ", ".join(cut_sets) + ".")
+    if fresh_editions:
+        shown = ", ".join(fresh_editions[:8])
+        more = len(fresh_editions) - 8
+        offers.notes.append(
+            f"EDIÇÃO NOVA na Liga, fora da lista do scanner: {shown}"
+            + (f" e mais {more}" if more > 0 else "")
+            + ". Para incluir uma: --sets \"CODIGO=Nome em inglês\".")
     if missing_sets:
         offers.notes.append("Set(s) não encontrados na Liga, fora desta tabela: "
                             + ", ".join(missing_sets) + ".")
@@ -1229,12 +1278,13 @@ def write_offers_csv(offers: list[LigaOffer], path: Path = DEFAULT_CSV_PATH) -> 
     with path.open("w", encoding="utf-8", newline="") as fp:
         writer = csv.writer(fp)
         writer.writerow(
-            ["card_name", "set_name", "price_brl", "url", "condition", "seller", "card_number"]
+            ["card_name", "set_name", "price_brl", "url", "condition", "seller", "card_number",
+             "finish"]
         )
         for o in offers:
             writer.writerow(
                 [o.card_name, o.set_name, f"{o.price_brl:.2f}", o.url,
-                 o.condition, o.seller, o.card_number]
+                 o.condition, o.seller, o.card_number, o.finish]
             )
     status_path(path).write_text(json.dumps({
         "oldest_price_at": (getattr(offers, "oldest_price_at", None)

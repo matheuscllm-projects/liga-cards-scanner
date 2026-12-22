@@ -17,7 +17,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from src.collectors.liga_pokemon import fetch_offers
 from src.collectors.tcgplayer import fetch_reference_prices
 from src.matching.card_matcher import Comparison, match_cards
-from src.pricing.currency import get_exchange_rate
+from src.pricing.currency import exchange_rate_warning, get_exchange_rate
 
 REPORTS_DIR = _PROJECT_ROOT / "reports"
 
@@ -34,6 +34,7 @@ def run() -> list[Comparison]:
     )
     tcg = fetch_reference_prices(source=tcg_source, queries=queries)
     comparisons = match_cards(liga, tcg, rate)
+    comparisons.notes = _run_notes(liga, liga_source, tcg_source, rate)
 
     REPORTS_DIR.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -42,6 +43,30 @@ def run() -> list[Comparison]:
     _write_xlsx(comparisons, REPORTS_DIR / f"report_{stamp}.xlsx")
     _print_summary(comparisons, rate)
     return comparisons
+
+
+def _run_notes(offers, liga_source: str, tcg_source: str, rate: float) -> list[str]:
+    """Ressalvas que mudam a leitura da tabela: o que nao foi lido, ofertas
+    velhas, referencia fora do ar e cambio fixo. Vazio = nada a ressalvar."""
+    if liga_source == "mock":
+        return ["DADOS DE EXEMPLO: ofertas e preços fictícios, só para testar o "
+                "programa. Nenhuma linha abaixo existe na Liga."]
+    notes = list(getattr(offers, "notes", []))
+    if tcg_source == "mock":
+        notes.append("Preços de referência de EXEMPLO (fictícios): as margens não "
+                     "valem. Rode com LIGA_TCG_SOURCE=pokemontcg.")
+    if liga_source == "csv":
+        from src.collectors.liga_pokemon import csv_notes
+        notes += csv_notes()
+    if tcg_source == "pokemontcg":
+        from src.collectors.pokemontcg import failed_queries
+        if failed_queries:
+            notes.append(f"{len(failed_queries)} consulta(s) de preço ao TCGplayer "
+                         "falharam (rede/limite): essas cartas estão sem o preço "
+                         "próprio; confira se aparecerem em \"validar\" ou \"sem "
+                         "preço de referência\".")
+    fx = exchange_rate_warning(rate)
+    return notes + ([fx] if fx else [])
 
 
 def _write_json(items: list[Comparison], path: Path) -> None:

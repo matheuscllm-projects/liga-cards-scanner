@@ -30,4 +30,5 @@ def is_approved(
     min_price: float = MIN_PRICE_BRL,
     min_margin: float = MIN_MARGIN_PERCENT,
 ) -> bool:
-    return price_liga_brl >= min_price and margin_percent >= min_margin
+    # tolerancia de float: 30% exato (50,47 / 72,10) calcula 29.999999999999993
+    return price_liga_brl >= min_price and margin_percent >= min_margin - 1e-9

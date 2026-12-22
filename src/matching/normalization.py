@@ -84,7 +84,8 @@ def normalize_card_number(number: str) -> str:
     """
     if not number:
         return ""
-    s = number.strip().lower()
-    if s.isdigit():
+    # CSV preenchido a mao: "#161" e "161/131" sao a carta 161
+    s = number.strip().lower().lstrip("#").split("/")[0].strip()
+    if s.isdecimal():
         return str(int(s))
     return s

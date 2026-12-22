@@ -30,6 +30,7 @@ import argparse
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,26 @@ from src.collectors.liga_live import (
     resolve_sets,
     write_offers_csv,
 )
+
+
+def _set_aside_old_csv(path: Path) -> None:
+    """Coleta falhou: o CSV padrao que ficou la e de OUTRA coleta, e o relatorio
+    (e o scanner integrado) leria como se fosse desta. Sai do caminho, sem apagar.
+    CSV em outro endereco, escolhido pelo operador, so e avisado."""
+    if not path.exists():
+        return
+    if path.resolve() != DEFAULT_CSV_PATH.resolve():
+        print(f"ATENCAO: {path} e de uma coleta ANTERIOR, nao desta.", file=sys.stderr)
+        return
+    old = path.with_name(f"{path.stem}_anterior_{datetime.now():%Y%m%d_%H%M%S}{path.suffix}")
+    try:
+        path.replace(old)
+    except OSError as exc:   # aberto no Excel, por exemplo
+        print(f"ATENCAO: {path} e de uma coleta ANTERIOR e nao pude tira-lo do "
+              f"lugar ({exc}). Nao use este arquivo.", file=sys.stderr)
+        return
+    print(f"ATENCAO: o CSV que estava em {path} era de uma coleta ANTERIOR; "
+          f"foi renomeado para {old.name}.", file=sys.stderr)
 
 
 def main() -> int:
@@ -115,11 +136,23 @@ def main() -> int:
         print(f"\nFALHA HONESTA: {exc}", file=sys.stderr)
         print("Nenhum preco foi inventado. Veja a evidencia em data/debug/.",
               file=sys.stderr)
+        _set_aside_old_csv(args.csv)
+        return 2
+    except Exception as exc:
+        # Queda de rede, tempo esgotado, Chrome fechado: tambem e coleta que
+        # falhou, e o CSV antigo nao pode ficar no lugar.
+        logging.exception("coleta interrompida")
+        print(f"\nFALHA: a coleta parou ({type(exc).__name__}: {exc}). "
+              "O que ja foi lido esta salvo; use --resume.", file=sys.stderr)
+        _set_aside_old_csv(args.csv)
         return 2
 
     if not offers:
         print("\nNenhuma oferta EN+NM coletada (nada acima do piso?). "
               "CSV nao atualizado.")
+        for note in getattr(offers, "notes", []):
+            print(f"ATENCAO: {note}")
+        _set_aside_old_csv(args.csv)
         return 1
 
     csv_path = write_offers_csv(offers, args.csv)
@@ -133,7 +166,13 @@ def main() -> int:
     print("\nRodando o relatorio (precos TCGplayer via pokemontcg.io)...")
     os.environ["LIGA_OFFERS_SOURCE"] = "csv"
     os.environ["LIGA_OFFERS_CSV"] = str(csv_path)
-    os.environ.setdefault("LIGA_TCG_SOURCE", "pokemontcg")
+    # oferta real nunca contra preco de exemplo (env vazia ou "mock" esquecida)
+    if os.environ.get("LIGA_TCG_SOURCE", "").strip() in ("", "mock"):
+        os.environ["LIGA_TCG_SOURCE"] = "pokemontcg"
+    # Coleta nova usa cambio do dia (DELIVERY_CHAT.md); taxa fixa so se o
+    # operador definir a env. Se a cotacao falhar, a tabela avisa.
+    if not os.environ.get("LIGA_USD_BRL_RATE", "").strip():
+        os.environ["LIGA_USD_BRL_RATE"] = "auto"
     from src.main import run
     run()
     return 0

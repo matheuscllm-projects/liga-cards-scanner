@@ -32,6 +32,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ MOCK_DATA_PATH = DATA_DIR / "liga_offers_mock.json"
 DEFAULT_CSV_PATH = DATA_DIR / "liga_offers.csv"
 
 CSV_REQUIRED_COLUMNS = {"card_name", "set_name", "price_brl", "url"}
+MAX_OFFER_AGE_HOURS = 12.0
 
 
 @dataclass
@@ -101,6 +103,33 @@ def _resolve_csv_path(explicit: str | Path | None) -> Path:
     return DEFAULT_CSV_PATH
 
 
+def status_path(csv_path: str | Path) -> Path:
+    """Sidecar com hora da coleta e ressalvas; o CSV segue no mesmo formato."""
+    return Path(str(csv_path) + ".status.json")
+
+
+def csv_notes(csv_path: str | Path | None = None) -> list[str]:
+    """Ressalvas do CSV de ofertas: o que a coleta nao leu e a idade dos precos
+    (um CSV de ontem no mesmo caminho sairia como se fosse a coleta de agora)."""
+    path = _resolve_csv_path(csv_path)
+    notes: list[str] = []
+    when = datetime.fromtimestamp(path.stat().st_mtime)
+    side = status_path(path)
+    # sidecar mais velho que o CSV = CSV trocado a mao: nao descreve este arquivo
+    if side.exists() and side.stat().st_mtime >= path.stat().st_mtime - 1:
+        try:
+            data = json.loads(side.read_text(encoding="utf-8"))
+            when = datetime.fromisoformat(data["oldest_price_at"])
+            notes = [str(n) for n in data.get("notes") or []]
+        except (OSError, ValueError, KeyError, TypeError):
+            notes = ["Status da coleta da Liga ilegível."]
+    hours = (datetime.now() - when).total_seconds() / 3600
+    if hours > MAX_OFFER_AGE_HOURS:
+        notes.append(f"Ofertas da Liga coletadas em {when:%d/%m/%Y %H:%M} "
+                     f"({hours:.0f}h atrás): preços podem ter mudado, refaça a coleta.")
+    return notes
+
+
 def _load_mock() -> list[LigaOffer]:
     with MOCK_DATA_PATH.open(encoding="utf-8") as fp:
         raw = json.load(fp)
@@ -115,7 +144,13 @@ def _load_csv(path: Path) -> list[LigaOffer]:
         )
 
     offers: list[LigaOffer] = []
-    with path.open(encoding="utf-8", newline="") as fp:
+    try:
+        path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"CSV {path} nao esta em UTF-8. No Excel, salve como "
+                         "'CSV UTF-8 (delimitado por virgulas)'.") from exc
+    # utf-8-sig: o Excel grava uma marca invisivel no comeco do arquivo
+    with path.open(encoding="utf-8-sig", newline="") as fp:
         rows = (line for line in fp if line.strip() and not line.lstrip().startswith("#"))
         reader = csv.DictReader(rows)
         missing = CSV_REQUIRED_COLUMNS - set(reader.fieldnames or [])

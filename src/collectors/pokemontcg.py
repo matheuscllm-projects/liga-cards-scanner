@@ -23,6 +23,7 @@ Robustez:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -35,10 +36,17 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# Consultas que falharam por REDE/limite (nao por "carta nao existe"). O chamador
+# precisa distinguir: buscar "outra versao" porque a API caiu troca a referencia.
+failed_queries: list[str] = []
+RATE_LIMIT_WAIT_S = 10.0
+RATE_LIMIT_MAX_WAIT_S = 90.0
+
 API_BASE = "https://api.pokemontcg.io/v2/cards"
 DEFAULT_USER_AGENT = "liga-pokemon-scanner/0.1 (https://github.com/matheuscllm-lgtm/liga-pokemon-scanner)"
 DEFAULT_TIMEOUT = 15
-VARIANT_PRIORITY = ("holofoil", "normal", "reverseHolofoil", "1stEditionHolofoil")
+VARIANT_PRIORITY = ("holofoil", "normal", "reverseHolofoil", "1stEditionHolofoil",
+                    "unlimitedHolofoil", "unlimited", "1stEdition", "1stEditionNormal")
 
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[2] / "data" / "cache" / "pokemontcg"
 DEFAULT_CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -113,20 +121,33 @@ def fetch_price(
         # errada (cara) do mesmo nome — referencia inflada, deal falso.
         from src.matching.normalization import normalize_card_number
 
-        card_number = normalize_card_number(card_number)
+        normalized = normalize_card_number(card_number)
+        # com letras (GG44, TG05) vai como a Liga escreve: a API guarda maiusculo
+        card_number = normalized if normalized.isdigit() else card_number.strip()
         query = f'{query} number:"{card_number}"'
 
-    cache_path = _resolve_cache_path(cache_dir, query)
-    payload = _load_cache(cache_path, cache_ttl)
-    if payload is None:
-        payload = _http_get(query, user_agent, timeout, retry_attempts)
+    def _search(q: str) -> list[dict] | None:
+        cache_path = _resolve_cache_path(cache_dir, q)
+        payload = _load_cache(cache_path, cache_ttl)
         if payload is None:
-            return None
-        _save_cache(cache_path, payload)
-        if delay_after > 0:
-            time.sleep(delay_after)
+            payload = _http_get(q, user_agent, timeout, retry_attempts)
+            if payload is None:
+                return None
+            _save_cache(cache_path, payload)
+            if delay_after > 0:
+                time.sleep(delay_after)
+        return payload.get("data") or []
 
-    cards = payload.get("data", [])
+    cards = _search(query)
+    if cards is None:
+        return None
+    cards = _prefer_exact(cards, card_name, set_name)
+    if not cards and card_number:
+        # Nome escrito diferente (acento, simbolo, traducao): set + numero ainda
+        # identificam UMA carta. So vale com o set exato; como o nome diverge, o
+        # matcher manda a linha pro bucket "validar manualmente".
+        found = _search(f'set.name:"{set_name}" number:"{card_number}"')
+        cards = [c for c in found or [] if _same_set(c, set_name)]
     if not cards:
         return None
 
@@ -144,10 +165,31 @@ def fetch_price(
     )
 
 
+def _same_set(card: dict, set_name: str) -> bool:
+    from src.matching.normalization import normalize_set_name
+
+    return (normalize_set_name((card.get("set") or {}).get("name", ""))
+            == normalize_set_name(set_name))
+
+
+def _prefer_exact(cards: list[dict], card_name: str, set_name: str) -> list[dict]:
+    """A busca da API e por TRECHO: "Pikachu" traz "Pikachu V", e o set
+    "Scarlet & Violet" traz "Scarlet & Violet Black Star Promos". Se houver
+    resultado com set/nome exatos, a referencia sai so deles (o menor preco era
+    escolhido entre cartas diferentes). Sem exato, mantem tudo (ex. Trainer
+    Gallery, que na API e um set proprio)."""
+    from src.matching.normalization import normalize_card_name
+
+    cards = [c for c in cards if _same_set(c, set_name)] or cards
+    want = normalize_card_name(card_name)
+    return ([c for c in cards if normalize_card_name(c.get("name", "")) == want]
+            or cards)
+
+
 def _http_get(
     query: str, user_agent: str, timeout: float, retry_attempts: int
 ) -> dict | None:
-    params = urllib.parse.urlencode({"q": query, "pageSize": 10})
+    params = urllib.parse.urlencode({"q": query, "pageSize": 250})
     url = f"{API_BASE}?{params}"
     headers = _build_headers(user_agent)
 
@@ -157,19 +199,40 @@ def _http_get(
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if exc.code < 500 or attempt == retry_attempts:
+            if (exc.code < 500 and exc.code != 429) or attempt == retry_attempts:
                 logger.warning("pokemontcg.io HTTP %s para %r: %s", exc.code, query, exc)
+                if exc.code != 404:
+                    failed_queries.append(query)
                 return None
-            _sleep_backoff(attempt, query, exc)
-        except (TimeoutError, urllib.error.URLError) as exc:
+            if exc.code == 429:
+                # limite de requisicoes: comum sem API key. Antes desistia na 1a
+                # e a carta saia "sem match" como se a referencia nao existisse.
+                _sleep_rate_limit(attempt, exc)
+            else:
+                _sleep_backoff(attempt, query, exc)
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            # OSError cobre timeout, URLError e conexao cortada no meio da leitura
             if attempt == retry_attempts:
                 logger.warning("pokemontcg.io falhou apos %d tentativas para %r: %s", attempt, query, exc)
+                failed_queries.append(query)
                 return None
             _sleep_backoff(attempt, query, exc)
         except Exception as exc:
             logger.warning("pokemontcg.io erro inesperado para %r: %s", query, exc)
+            failed_queries.append(query)
             return None
     return None
+
+
+def _sleep_rate_limit(attempt: int, exc: urllib.error.HTTPError) -> None:
+    try:
+        asked = float((exc.headers or {}).get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        asked = 0.0
+    wait = min(max(asked, RATE_LIMIT_WAIT_S * attempt), RATE_LIMIT_MAX_WAIT_S)
+    logger.warning("pokemontcg.io: limite de requisicoes (429); aguarda %.0fs "
+                   "(POKEMONTCG_API_KEY aumenta o limite)", wait)
+    time.sleep(wait)
 
 
 def _sleep_backoff(attempt: int, query: str, exc: Exception) -> None:
@@ -239,11 +302,12 @@ def _pick_best(
     best_card = None
     best_variant = ""
     best_price = float("inf")
-    variants_to_try = [variant] if variant else list(VARIANT_PRIORITY)
 
     for card in cards:
         prices = (card.get("tcgplayer") or {}).get("prices") or {}
-        for v in variants_to_try:
+        # Variante fora da lista conhecida tambem conta: em set antigo, ignorar
+        # a unlimited deixava so a 1a edicao, muito mais cara (deal falso).
+        for v in [variant] if variant else dict.fromkeys([*VARIANT_PRIORITY, *prices]):
             entry = prices.get(v)
             if not entry:
                 continue

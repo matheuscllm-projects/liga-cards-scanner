@@ -841,7 +841,9 @@ class ScanState:
                 found = entry.get("offers") or ([entry["offer"]] if entry.get("offer") else [])
                 if found:
                     o = found[0]
-                    out.extend(LigaOffer(**x) for x in found)
+                    # pelo status, e nao na coleta: vale p/ checkpoint antigo
+                    note = UNFILTERED_NOTE if entry["status"] == "filtro_en_ausente" else ""
+                    out.extend(LigaOffer(**{**x, "note": note}) for x in found)
                     read_at.append(entry["ts"])
                     card = f"{o['card_name']} {o.get('card_number', '')}".strip()
                     if entry.get("unreadable"):
@@ -871,6 +873,10 @@ class ScanState:
                 + (f" e mais {more}." if more > 0 else "."))
         out.oldest_price_at = min(read_at, default=self.data.get("created"))
         return out
+
+
+# Acompanha a oferta ate a tabela e a manda p/ "validar manualmente".
+UNFILTERED_NOTE = "carta lida sem o filtro de Inglês; pode haver oferta mais barata"
 
 
 class OfferList(list):
@@ -961,6 +967,8 @@ def find_code_by_name(name: str, edition_names: dict[str, str]) -> str | None:
     exact = [c for c, text in edition_names.items() if normalize_text(text) in wanted]
     if len(exact) == 1:
         return exact[0]
+    if "base" in wanted:   # generico demais ("Scarlet & Violet Base Set"): so nome inteiro
+        return None
     loose = [c for c, text in edition_names.items()
              if "promo" not in normalize_text(text) and any(f" {w} " in f" {normalize_text(text)} " for w in wanted)
              and not any(f" {n} " in f" {normalize_text(text)} " for n in longer)]
@@ -1137,16 +1145,24 @@ def collect_live(
                                 "pagina da carta veio sem nenhum vendedor")
                         # Filtro 'Ingles' OBRIGATORIO: surfa as ofertas EN
                         # (AJAX) que o load inicial nao traz.
+                        had_stores = _soup(first_html).select_one("div.store") is not None
+
+                        def filter_applied(html: str) -> bool:
+                            # Tinha vendedores e ficou sem nenhum: o AJAX nao
+                            # trouxe as linhas, e isso nao prova "sem oferta EN".
+                            return en_filter_applied(html) and not (
+                                had_stores and _soup(html).select_one("div.store") is None)
+
                         en_filter_ok = session.apply_en_filter()
                         session._scroll_until_stable("div.store")
                         card_html = session.page.content()
                         for _ in range(EN_FILTER_EXTRA_WAITS):
-                            if not en_filter_ok or en_filter_applied(card_html):
+                            if not en_filter_ok or filter_applied(card_html):
                                 break
                             time.sleep(EN_FILTER_WAIT_S)   # AJAX lento
                             session._scroll_until_stable("div.store")
                             card_html = session.page.content()
-                        en_filter_ok = en_filter_ok and en_filter_applied(card_html)
+                        en_filter_ok = en_filter_ok and filter_applied(card_html)
                         # Linhas AJAX usam preco anti-scraping → decoder.
                         class_map: dict[str, str] = {}
                         if "price-with-image" in card_html:
@@ -1304,12 +1320,12 @@ def write_offers_csv(offers: list[LigaOffer], path: Path = DEFAULT_CSV_PATH) -> 
         writer = csv.writer(fp)
         writer.writerow(
             ["card_name", "set_name", "price_brl", "url", "condition", "seller", "card_number",
-             "finish"]
+             "finish", "note"]
         )
         for o in offers:
             writer.writerow(
                 [o.card_name, o.set_name, f"{o.price_brl:.2f}", o.url,
-                 o.condition, o.seller, o.card_number, o.finish]
+                 o.condition, o.seller, o.card_number, o.finish, o.note]
             )
     status_path(path).write_text(json.dumps({
         "oldest_price_at": (getattr(offers, "oldest_price_at", None)

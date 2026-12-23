@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (356 testes verificados em 2026-12-23)
+python -m pytest -q       # suíte de testes (392 testes verificados em 2026-12-23)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -227,7 +227,7 @@ barrado pelo Cloudflare). Pontos-chave:
 |---|---|---|
 | `LIGA_USD_BRL_RATE` | `5.20` | float / `auto` (cotação ao vivo AwesomeAPI, fallback 5.20) |
 | `LIGA_OFFERS_SOURCE` | `mock` | `mock` / `csv` / `live` (coleta ao vivo) / `http` (stub) |
-| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish]`; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
+| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish,note]`; `note` = ressalva da coleta, leva a linha para "validar"; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
 | `LIGA_SETS` | — | códigos de set p/ `live` via env (ex. `PRE,SSP`); a CLI `collect_liga_live.py` é o caminho preferido |
 | `LIGA_LIVE_HEADLESS` | — | `1` = Chrome headless no modo `live` via env (mesmo aviso da flag `--headless`) |
 | `LIGA_LIVE_RESUME` | — | `1` = retoma do checkpoint no modo `live` via env (equivale a `--resume`) |
@@ -258,7 +258,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-356 testes (contagem verificada por `pytest -q` em 2026-12-23 —
+392 testes (contagem verificada por `pytest -q` em 2026-12-23 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -569,8 +569,11 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
 - **2026-12-23 (erros de preço)** — carta comum não recebe mais o preço de Master Ball
   quando só ela está na tabela (`n/d`); acabamento concorrente sem preço e Reverse/Foil
   contra Normal vão para "validar"; carta lida sem o filtro de Inglês sai com aviso no
-  topo e o `--resume` relê; "Base" não abre mais Base Set 2. Regressões em
-  `tests/test_precos_rodada_b.py`.
+  topo e o `--resume` relê; "Base" não abre mais Base Set 2. Depois da revisão: versão
+  dita no nome da oferta ("Umbreon (Masterball)") acha o produto certo; o acabamento é
+  conferido também na versão especial; oferta lida sem o filtro de Inglês vai para
+  "validar" (coluna `note` do CSV); página que o filtro deixou vazia é relida; "Base" só
+  casa com o nome inteiro. Regressões em `tests/test_precos_rodada_b.py`.
 
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da
   oferta (Master Ball, Reverse, 1ª edição...) pela tabela do tcgcsv.com, com

@@ -280,6 +280,10 @@ def match_cards(
                 comparisons.unpriced.append(offer)
                 continue
 
+        if offer.note:   # ressalva da coleta: margem igual, mas a linha pede conferencia
+            score = min(score, SET_NUMBER_SCORE)
+            note = "; ".join(filter(None, [note, offer.note]))
+
         price_tcg_brl = convert_usd_to_brl(ref.price_usd, exchange_rate)
         margin = calculate_margin(offer.price_brl, price_tcg_brl)
         if margin is None:  # ref <= 0: sem preco de referencia utilizavel

@@ -76,6 +76,13 @@ _WORD_ALIASES = {"pokeball": "poke ball", "masterball": "master ball",
                  "extra": "", "normal": "", "holografica": "holo", "mirror": ""}
 
 
+# Qualificador do TCGplayer que diz "outra versao da mesma carta" (as demais, como
+# "Alternate Art Secret", sao cartas de numero proprio).
+_ALTERNATE_WORDS = {"pattern", "ball", "symbol", "stamp", "stamped", "staff", "prerelease",
+                    "metal", "jumbo", "oversize", "oversized", "cosmos", "cracked",
+                    "exclusive", "league", "winner"}
+
+
 def finish_words(label: str) -> set[str]:
     words = " ".join(_WORD_ALIASES.get(w, w)
                      for w in normalize_text(label.replace("+", " ")).split())
@@ -101,6 +108,12 @@ class Product:
         parte do nome; "(Master Ball Pattern)" e outra versao."""
         return (finish_words(" ".join(self.qualifiers))
                 - set(normalize_text(offer_name).split()))
+
+    def is_alternate(self, offer_name: str) -> bool:
+        """Versao especial (Master Ball, carimbada...) que o nome da oferta nao diz."""
+        return bool(self.version_words(offer_name) - finish_words(offer_name)
+                    and _ALTERNATE_WORDS
+                    & set(normalize_text(" ".join(self.qualifiers)).split()))
 
     def cheapest(self) -> float | None:
         return min((p for p in self.prices.values() if p), default=None)
@@ -248,8 +261,8 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
         return "", None, ""
     if not fits:
         fits = set(subs)
-        # acabamento unico: nao ha o que confundir, salvo se for a 1a edicao (cara)
-        # e a oferta nao disser isso, ou o contrario
+        # acabamento unico: aqui so a 1a edicao (cara) e ressalva; rotulo que nao
+        # combina com o acabamento achado e avisado em resolve_card
         if len(subs) != 1 or first or "1st" in next(iter(subs)).lower():
             note = "o TCGplayer não tem esse acabamento; usei o mais barato"
     priced = {s: subs[s] for s in fits if subs[s]}
@@ -257,6 +270,16 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
         return "", None, note
     best = min(priced, key=priced.get)
     return best, priced[best], note
+
+
+def _rival_without_price(words: set[str], product: Product, standard: list[Product]) -> bool:
+    """Outro acabamento que a oferta poderia ser existe, mas esta sem preco no dia:
+    nao da p/ saber se o preco achado e o maior."""
+    if not words:   # oferta comum: Reverse e 1a edicao viriam no rotulo
+        return any(price is None and "reverse" not in s.lower() and "1st" not in s.lower()
+                   for s, price in product.prices.items())
+    return any(price is None and ("1st" in words or "1st" not in s.lower())
+               for p in [product, *standard] for s, price in p.prices.items())
 
 
 def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | None, bool]:
@@ -274,16 +297,20 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
             return None, False
         same = pool
         notes.append(f"nome diferente no TCGplayer: {pool[0].base}")
-    if not number and len({p.number for p in same}) > 1:
-        priced = [p for p in same if p.cheapest()]
-        if not priced:
-            return None, True
-        same = [min(priced, key=Product.cheapest)]
-        notes.append("oferta sem número: usei a versão mais barata")
-
     words = finish_words(offer.finish)
     special = words - {"foil", "holo", "reverse", "1st"}
     text = f"{offer.card_name} {' '.join(offer_quals)}"
+    # Oferta sem rotulo especial nunca vale o preco de Master Ball, carimbada etc.
+    plain = [p for p in same if special or not p.is_alternate(text)]
+    if not plain:
+        return None, name_ok
+    if not number and len({p.number for p in same}) > 1:
+        priced = [p for p in plain if p.cheapest()]
+        if not priced:
+            return None, True
+        same = plain = [min(priced, key=Product.cheapest)]
+        notes.append("oferta sem número: usei a versão mais barata")
+
     standard = [p for p in same if not p.version_words(text)]
     versioned = False
     chosen: list[Product]
@@ -296,7 +323,7 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
                          "usei a versão mais barata")
             chosen = same
     else:
-        chosen = standard or same
+        chosen = standard or plain
     if len(chosen) == 1:
         product = chosen[0]
         finish, price, note = _pick_finish(product, words, versioned)
@@ -321,12 +348,13 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
     if price > floor + 0.005:
         notes.append(f"preço da versão {label}; a mais barata vale US${floor:,.2f}, "
                      "confira o acabamento na oferta")
-    elif versioned and any(p.cheapest() is None for p in same):
+    elif ((versioned and any(p.cheapest() is None for p in same))
+          or _rival_without_price(words, product, standard)):
         notes.append(f"preço da versão {label}; outra versão está sem preço hoje, "
                      "confira o acabamento na oferta")
-    elif len(same) > 1 and not versioned and (
+    elif not versioned and (
             ("reverse" in words and "reverse" not in finish.lower())
-            or (words & {"foil", "holo"} and finish == "Normal")):
+            or (words & {"foil", "holo"} and "holofoil" not in finish.lower())):
         notes.append(f"a oferta diz {offer.finish}, mas o preço é da versão {label}")
     ref = TCGReference(card_name=product.base, set_name=offer.set_name, price_usd=price,
                        url=product.url, card_number=offer.card_number or product.number,

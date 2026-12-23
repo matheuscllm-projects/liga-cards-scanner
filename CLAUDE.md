@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (317 testes verificados em 2026-12-22)
+python -m pytest -q       # suíte de testes (356 testes verificados em 2026-12-23)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -258,7 +258,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-317 testes (contagem verificada por `pytest -q` em 2026-12-22 —
+356 testes (contagem verificada por `pytest -q` em 2026-12-23 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -356,7 +356,9 @@ src/reporting/
 - **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "validar",
   com o motivo ao lado. O verde nunca depende só do rótulo.
   Também vai para "validar" quando o rótulo não combina com o preço achado ou outra
-  versão está sem preço no dia.
+  versão ou acabamento possível está sem preço no dia.
+- **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
+  Master Ball, carimbada etc.
 - **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
@@ -563,6 +565,12 @@ item aponta pra ela (fonte única, sem cópia).
 ## Estado, pendências e histórico
 
 Histórico condensado (mais recente primeiro; detalhes normativos nas seções próprias):
+
+- **2026-12-23 (erros de preço)** — carta comum não recebe mais o preço de Master Ball
+  quando só ela está na tabela (`n/d`); acabamento concorrente sem preço e Reverse/Foil
+  contra Normal vão para "validar"; carta lida sem o filtro de Inglês sai com aviso no
+  topo e o `--resume` relê; "Base" não abre mais Base Set 2. Regressões em
+  `tests/test_precos_rodada_b.py`.
 
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da
   oferta (Master Ball, Reverse, 1ª edição...) pela tabela do tcgcsv.com, com

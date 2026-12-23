@@ -722,7 +722,8 @@ class ScanState:
 
     Estrutura: {"sets": {"PRE": {"cards": {url: {"status": ..., "offers": [{...}]}}}}}
     status: "ok" | "sem_oferta_en_nm" | "abaixo_piso" (definitivos) ou um dos
-    RETRY_STATUSES (carta NAO lida: o --resume tenta de novo).
+    RETRY_STATUSES (carta NAO lida: o --resume tenta de novo). "filtro_en_ausente"
+    com ofertas = lida so em parte: a oferta sai com aviso e a carta e relida.
 
     O resume so vale p/ a coleta em andamento: checkpoint de outro piso ou de
     coleta ja terminada recomeca do zero, e carta lida ha mais de
@@ -830,6 +831,7 @@ class ScanState:
         out = OfferList()
         read_at: list[str] = []
         maybe_cheaper: list[str] = []
+        unfiltered: list[str] = []
         unread: dict[str, int] = {}
         for code, set_entry in self.data["sets"].items():
             if ed_codes is not None and code not in ed_codes:
@@ -841,16 +843,25 @@ class ScanState:
                     o = found[0]
                     out.extend(LigaOffer(**x) for x in found)
                     read_at.append(entry["ts"])
+                    card = f"{o['card_name']} {o.get('card_number', '')}".strip()
                     if entry.get("unreadable"):
-                        maybe_cheaper.append(
-                            f"{o['card_name']} {o.get('card_number', '')}".strip())
-                if entry["status"] in self.RETRY_STATUSES:
+                        maybe_cheaper.append(card)
+                if found and entry["status"] == "filtro_en_ausente":
+                    unfiltered.append(card)
+                elif entry["status"] in self.RETRY_STATUSES:
                     unread[entry["status"]] = unread.get(entry["status"], 0) + 1
         if unread:
             detail = ", ".join(f"{n} por {self.RETRY_STATUSES[s]}"
                                for s, n in sorted(unread.items()))
             out.notes.append(f"{sum(unread.values())} carta(s) da Liga NÃO foram lidas "
                              f"({detail}). Rode de novo com --resume para tentar só elas.")
+        if unfiltered:
+            more = len(unfiltered) - 10
+            out.notes.append(
+                f"{len(unfiltered)} carta(s) lidas sem o filtro de Inglês; pode haver "
+                f"oferta mais barata que a mostrada: {', '.join(unfiltered[:10])}"
+                + (f" e mais {more}" if more > 0 else "")
+                + ". Rode de novo com --resume para reler só elas.")
         if maybe_cheaper:
             shown = ", ".join(maybe_cheaper[:10])
             more = len(maybe_cheaper) - 10
@@ -944,11 +955,15 @@ def find_code_by_name(name: str, edition_names: dict[str, str]) -> str | None:
     se for um unico: "Mega Evolution" tambem aparece em promos."""
     info = find_by_name(name)
     wanted = {normalize_text(n) for n in ((info.name, *info.aliases) if info else (name,))}
+    # "Base" tambem aparece em "Base Set 2": nome maior de outra colecao nao serve
+    others = {normalize_text(n) for s in CATALOG for n in (s.name, *s.aliases)} - wanted
+    longer = [n for n in others if any(f" {w} " in f" {n} " for w in wanted)]
     exact = [c for c, text in edition_names.items() if normalize_text(text) in wanted]
     if len(exact) == 1:
         return exact[0]
     loose = [c for c, text in edition_names.items()
-             if "promo" not in normalize_text(text) and any(f" {w} " in f" {normalize_text(text)} " for w in wanted)]
+             if "promo" not in normalize_text(text) and any(f" {w} " in f" {normalize_text(text)} " for w in wanted)
+             and not any(f" {n} " in f" {normalize_text(text)} " for n in longer)]
     return loose[0] if len(loose) == 1 else None
 
 
@@ -1175,7 +1190,9 @@ def collect_live(
                                 card_number=card.number,
                                 finish=o.finish,
                             ) for o in pick_buy_offers(seller_offers, min_price)]
-                            status = "ok"
+                            # sem o filtro so vieram ~16 vendedores: a oferta vale,
+                            # mas pode haver outra mais barata -> aviso e releitura
+                            status = "ok" if en_filter_ok else "filtro_en_ausente"
                             logger.info(
                                 "[%d/%d] %s (#%s): EN+NM R$ %.2f (%s)",
                                 i, len(cards), card.name, card.number,
@@ -1229,7 +1246,7 @@ def collect_live(
                 else:
                     consecutive_cf = 0
                 state.mark(ed_code, card.url, status, offer,
-                           unreadable=len(undecoded) if status == "ok" else 0)
+                           unreadable=len(undecoded) if offer else 0)
                 if delay_between_cards_s:
                     time.sleep(delay_between_cards_s)
 

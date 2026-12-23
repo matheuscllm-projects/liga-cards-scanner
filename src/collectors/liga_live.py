@@ -480,13 +480,14 @@ def parse_seller_offers(
 
 def en_filter_applied(html: str) -> bool:
     """O filtro Ingles pegou? Quando pega, a Liga ESCONDE (display:none) os
-    vendedores de outros idiomas; vendedor visivel sem Ingles = as linhas ainda
-    nao chegaram, e "nao tem oferta EN" seria conclusao falsa."""
+    vendedores de outros idiomas; vendedor visivel sem Ingles, ou sem idioma
+    nenhum = as linhas ainda nao chegaram, e "nao tem oferta EN" seria conclusao
+    falsa."""
     for store in _soup(html).select("div.store"):
         if "display:none" in (store.get("style") or "").replace(" ", "").lower():
             continue
         titles = [(i.get("title") or "").lower() for i in store.select("div.lang img")]
-        if titles and not any("ingl" in t for t in titles):
+        if not any("ingl" in t for t in titles):
             return False
     return True
 

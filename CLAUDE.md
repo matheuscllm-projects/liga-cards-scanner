@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (392 testes verificados em 2026-12-23)
+python -m pytest -q       # suíte de testes (448 testes verificados em 2026-12-23)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -258,7 +258,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-392 testes (contagem verificada por `pytest -q` em 2026-12-23 —
+448 testes (contagem verificada por `pytest -q` em 2026-12-23 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -358,7 +358,10 @@ src/reporting/
   Também vai para "validar" quando o rótulo não combina com o preço achado ou outra
   versão ou acabamento possível está sem preço no dia.
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
-  Master Ball, carimbada etc.
+  Master Ball, carimbada etc. Nem uma versão especial recebe o preço de outra
+  ("Prerelease" x "Prerelease Staff").
+- **Fonte reserva:** a variante do pokemontcg.io também é conferida; se não é a que a
+  oferta diz, a linha vai para "validar".
 - **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
@@ -573,7 +576,11 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
   dita no nome da oferta ("Umbreon (Masterball)") acha o produto certo; o acabamento é
   conferido também na versão especial; oferta lida sem o filtro de Inglês vai para
   "validar" (coluna `note` do CSV); página que o filtro deixou vazia é relida; "Base" só
-  casa com o nome inteiro. Regressões em `tests/test_precos_rodada_b.py`.
+  casa com o nome inteiro. Terceira leva: o aviso da coleta não junta mais versões
+  diferentes numa linha só; acabamento dito no nome ("(Reverse Foil)") vale como rótulo;
+  carta de nome igual ao da estampa ("Poké Ball") não pega o preço dela; vendedor visível
+  sem idioma não prova que o filtro de Inglês funcionou.
+  Regressões em `tests/test_precos_rodada_b.py`.
 
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da
   oferta (Master Ball, Reverse, 1ª edição...) pela tabela do tcgcsv.com, com

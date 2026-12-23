@@ -7,6 +7,9 @@ from src import main as main_module
 from src.collectors import liga_live, tcgcsv
 from src.collectors.liga_live import LigaOffer, find_code_by_name, write_offers_csv
 from src.collectors.liga_pokemon import fetch_offers
+from src.collectors.tcgcsv import resolve_offers
+from src.collectors.tcgplayer import TCGReference
+from src.matching.card_matcher import match_cards
 from tests.test_revisao_2026_12_22 import STORE, chrome  # noqa: F401
 from tests.test_versao_e_colecoes import FakeSource, _one, _set, _umbreon
 
@@ -198,8 +201,9 @@ def test_pagina_esvaziada_pelo_filtro_nao_vira_sem_oferta(
     waits, session = [], []
 
     def click(self):
-        session.append(self)
-        self.html = "<html></html>"
+        if chrome.visits[-1] == "Umbreon":
+            session.append(self)
+            self.html = "<html></html>"
         return True
 
     def wait(_):
@@ -207,17 +211,22 @@ def test_pagina_esvaziada_pelo_filtro_nao_vira_sem_oferta(
         if arrives:
             session[0].html = STORE.format("70,00")
 
-    chrome.pages = {"Umbreon": STORE.format("90,00")}
+    chrome.pages = {"Umbreon": STORE.format("90,00"), "Espeon": STORE.format("80,00")}
     with monkeypatch.context() as m:
         m.setattr(chrome, "apply_en_filter", click)
         m.setattr(liga_live.time, "sleep", wait)
         first = chrome.collect()
+    prices = {o.card_name: o.price_brl for o in first}
     if arrives:        # AJAX so estava lento
-        assert [o.price_brl for o in first] == [70.0] and first.notes == [] and len(waits) == 1
+        assert prices == {"Umbreon": 70.0, "Espeon": 80.0}
+        assert first.notes == [] and len(waits) == 1
         return
-    assert first == [] and "NÃO foram lidas" in first.notes[0]
+    assert prices == {"Espeon": 80.0} and "NÃO foram lidas" in first.notes[0]
+    # --resume le so a Umbreon: a Espeon mudou de preco no site e fica como estava
+    chrome.pages["Espeon"] = STORE.format("10,00")
     second = chrome.collect(resume=True)
-    assert chrome.visits == ["Umbreon"] and [o.price_brl for o in second] == [90.0]
+    assert chrome.visits == ["Umbreon"]
+    assert {o.card_name: o.price_brl for o in second} == {"Umbreon": 90.0, "Espeon": 80.0}
 
 
 @pytest.mark.parametrize("filter_ok, score", [(False, 0.9), (True, 1.0)])
@@ -287,3 +296,177 @@ def test_nome_curto_nao_devolve_outra_colecao(name, names):
 ])
 def test_nome_certo_continua_achando_o_codigo(name, names, code):
     assert find_code_by_name(name, names) == code
+
+
+# ── 6. segunda revisao: a versao precisa ser provada ─────────────────────
+def _rows(offers, tables):
+    resolved = resolve_offers(offers, FakeSource(tables)).by_offer
+    return match_cards(offers, [], 5.0, resolved=resolved)
+
+
+def _pair(first, second, note=""):
+    return [LigaOffer("Umbreon", "Prismatic Evolutions", price, "https://liga/u",
+                      card_number="059", finish=finish, note=note)
+            for price, finish in (first, second)]
+
+
+@pytest.mark.parametrize("note", ["", "lida sem o filtro de Inglês"])
+def test_aviso_da_coleta_nao_faz_sumir_outra_versao(note):
+    out = _rows(_pair((20.0, ""), (90.0, "Master Ball"), note),
+                _table(("Umbreon", {"Holofoil": 50.0})))
+    assert sorted((c.price_liga_brl, c.finish) for c in out) == [
+        (20.0, ""), (90.0, "Master Ball")]
+    assert out.discards["mesma_versao"] == 0
+
+
+def test_dois_rotulos_nao_reconhecidos_nao_viram_uma_linha():
+    out = _rows(_pair((20.0, "Poke Ball"), (90.0, "Master Ball")),
+                _table(("Umbreon", {"Holofoil": 50.0})))
+    assert sorted(c.price_liga_brl for c in out) == [20.0, 90.0]
+
+
+def test_mesma_versao_provada_continua_uma_linha_mesmo_com_aviso_da_coleta():
+    out = _rows(_pair((20.0, ""), (90.0, "Foil"), "lida sem o filtro de Inglês"),
+                _table(("Umbreon", {"Holofoil": 50.0})))
+    assert [(c.price_liga_brl, c.match_score) for c in out] == [(20.0, 0.9)]
+    assert out.discards["mesma_versao"] == 1
+
+
+@pytest.mark.parametrize("name, finish, product", [
+    ("Umbreon (Prerelease)", "", "Umbreon (Prerelease) [Staff]"),
+    ("Umbreon", "Prerelease", "Umbreon (Prerelease) [Staff]"),
+    ("Umbreon", "Master Ball", "Umbreon (Poke Ball Pattern)"),
+    ("Umbreon (Masterball)", "", "Umbreon (Poke Ball Pattern)"),
+])
+def test_outra_versao_especial_nao_empresta_o_preco(name, finish, product):
+    table = _table((product, {"Holofoil": 50.0}))
+    assert _one(_umbreon(finish, name=name), table) is None
+    # com a comum na tabela, vale a comum, a conferir
+    got = _one(_umbreon(finish, name=name),
+               _table((product, {"Holofoil": 1.0}), ("Umbreon", {"Holofoil": 2.0})))
+    assert (got.ref.price_usd, got.score) == (2.0, 0.9)
+
+
+@pytest.mark.parametrize("name, finish, product, exact", [
+    ("Umbreon (Prerelease) (Staff)", "", "Umbreon (Prerelease) [Staff]", True),
+    ("Umbreon (Prerelease Staff)", "", "Umbreon (Prerelease) [Staff]", True),
+    ("Umbreon", "Metal", "Umbreon (151 Metal Card)", False),     # palavra a mais: conferir
+    ("Umbreon (Cyrus)", "", "Umbreon (Ghetsis)", False),
+    ("Umbreon", "", "Umbreon (Ghetsis)", True),
+    ("Umbreon (Alternate Art)", "", "Umbreon (Alternate Art Secret)", True),
+])
+def test_qualificadores_iguais_sao_exatos_e_diferentes_pedem_conferencia(
+        name, finish, product, exact):
+    got = _one(_umbreon(finish, name=name), _table((product, {"Holofoil": 50.0})))
+    assert (got.ref.price_usd, got.score) == (50.0, 1.0 if exact else 0.9)
+
+
+POKE_BALL = ("Poké Ball (Poke Ball Pattern)", {"Holofoil": 50.0})
+
+
+@pytest.mark.parametrize("name", ["Poké Ball", "Poke Ball", "Poké Bola"])
+def test_nome_da_carta_igual_ao_da_estampa_nao_conta_como_rotulo(name):
+    assert _one(_umbreon(name=name), _table(POKE_BALL)) is None
+
+
+@pytest.mark.parametrize("name, finish", [
+    ("Poké Ball", "Poke Ball"), ("Poké Ball (Poke Ball Pattern)", ""),
+    ("Poké Ball (Pokeball)", "")])
+def test_nome_igual_ao_da_estampa_com_rotulo_acha_a_estampa(name, finish):
+    got = _one(_umbreon(finish, name=name), _table(POKE_BALL))
+    assert (got.ref.price_usd, got.score) == (50.0, 1.0)
+    got = _one(_umbreon(name="Poké Ball"), _table(POKE_BALL, ("Poké Ball", {"Normal": 1.0})))
+    assert (got.ref.price_usd, got.score) == (1.0, 1.0)
+
+
+@pytest.mark.parametrize("name, only, exact", [
+    ("Umbreon (Reverse Foil)", "Normal", False), ("Umbreon (Foil)", "Normal", False),
+    ("Umbreon (1st Edition)", "Unlimited", False), ("Umbreon (Holo)", "Reverse Holofoil", False),
+    ("Umbreon (Reverse Foil)", "Reverse Holofoil", True), ("Umbreon (Foil)", "Holofoil", True),
+    ("Umbreon (1st Edition)", "1st Edition Holofoil", True)])
+def test_acabamento_dito_no_nome_tambem_e_conferido(name, only, exact):
+    got = _one(_umbreon(name=name), _table(("Umbreon", {only: 50.0})))
+    assert (got.ref.price_usd, got.score) == (50.0, 1.0 if exact else 0.9)
+
+
+def test_acabamento_dito_no_nome_escolhe_o_preco_certo():
+    subs = {"Normal": 1.0, "Reverse Holofoil": 3.0}
+    got = _one(_umbreon(name="Umbreon (Reverse Foil)"), _table(("Umbreon", subs)))
+    assert got.ref.price_usd == 3.0
+    got = _one(_umbreon(), _table(("Umbreon", subs)))
+    assert (got.ref.price_usd, got.score) == (1.0, 1.0)
+
+
+@pytest.mark.parametrize("finish, subs, price, score", [
+    ("Foil + Master Ball", {"Holofoil": 50.0, "Reverse Holofoil": 20.0}, 50.0, 0.9),
+    ("Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 20.0, 1.0),
+    ("Foil + Master Ball", {"Reverse Holofoil": 20.0}, 20.0, 0.9),
+    ("Reverse Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 50.0, 0.9),
+    ("Master Ball", {"Holofoil": 50.0, "Reverse Holofoil": 20.0}, 20.0, 1.0),  # sem acabamento
+])
+def test_foil_na_versao_especial_prefere_holofoil(finish, subs, price, score):
+    got = _one(_umbreon(finish), _table(("Umbreon (Master Ball Pattern)", subs)))
+    assert (got.ref.price_usd, got.score) == (price, score)
+
+
+# fonte reserva (pokemontcg.io): a variante e conferida linha por linha
+def _reserve(finish, variant, source="pokemontcg", name="Umbreon"):
+    offer = _umbreon(finish, name=name)
+    ref = TCGReference(name, offer.set_name, 50.0, "https://tcg/r", card_number="59",
+                       variant=variant, source=source)
+    [row] = match_cards([offer], [ref], 5.0)
+    return row
+
+
+@pytest.mark.parametrize("finish, variant, name", [
+    ("Reverse Foil", "normal", "Umbreon"), ("Reverse Foil", "holofoil", "Umbreon"),
+    ("Foil", "normal", "Umbreon"), ("", "reverseHolofoil", "Umbreon"),
+    ("", "1stEditionHolofoil", "Umbreon"), ("1st Edition", "unlimitedHolofoil", "Umbreon"),
+    ("Master Ball", "holofoil", "Umbreon"), ("", "normal", "Umbreon (Reverse Foil)"),
+    ("", "holofoil", "Umbreon (Masterball)"), ("Foil", "", "Umbreon")])
+def test_reserva_com_outro_acabamento_pede_conferencia(finish, variant, name):
+    row = _reserve(finish, variant, name=name)
+    assert (row.price_tcg_usd, row.match_score) == (50.0, 0.9)
+    assert "fonte reserva" in row.match_note
+
+
+@pytest.mark.parametrize("finish, variant, source", [
+    ("", "normal", "pokemontcg"), ("", "holofoil", "pokemontcg"),
+    ("Foil", "holofoil", "pokemontcg"), ("Foil", "unlimitedHolofoil", "pokemontcg"),
+    ("Reverse Foil", "reverseHolofoil", "pokemontcg"),
+    ("Unlimited", "unlimitedHolofoil", "pokemontcg"),
+    ("1st Edition", "1stEditionNormal", "pokemontcg"),
+    ("Foil", "", "")])   # planilha do usuario nao informa variante
+def test_reserva_com_o_mesmo_acabamento_continua_exata(finish, variant, source):
+    row = _reserve(finish, variant, source)
+    assert (row.match_score, row.match_note) == (1.0, "")
+
+
+@pytest.mark.parametrize("html", [
+    '<div class="store"></div>',
+    '<div class="store"><div class="lang"><img></div></div>',
+    STORE.format("9,00") + '<div class="store"></div>'])
+def test_linha_visivel_sem_idioma_nao_prova_o_filtro(html):
+    assert not liga_live.en_filter_applied(html)
+
+
+def test_linha_escondida_de_outro_idioma_nao_reprova_o_filtro():
+    hidden = STORE.format("9,00").replace("Inglês", "Português").replace(
+        'class="store"', 'class="store" style="display: none"')
+    assert liga_live.en_filter_applied(hidden)
+    assert liga_live.en_filter_applied(hidden + STORE.format("9,00"))
+
+
+def test_linha_sem_idioma_depois_do_clique_e_relida(chrome, monkeypatch):  # noqa: F811
+    def click(self):
+        self.html = '<div class="store"></div>'
+        return True
+
+    monkeypatch.setattr(liga_live, "EN_FILTER_WAIT_S", 0)
+    chrome.pages = {"Umbreon": STORE.format("90,00")}
+    with monkeypatch.context() as m:
+        m.setattr(chrome, "apply_en_filter", click)
+        first = chrome.collect()
+    assert first == [] and "NÃO foram lidas" in first.notes[0]
+    second = chrome.collect(resume=True)
+    assert chrome.visits == ["Umbreon"] and [o.price_brl for o in second] == [90.0]

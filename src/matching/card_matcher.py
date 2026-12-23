@@ -18,6 +18,7 @@ import logging
 from dataclasses import dataclass
 
 from src.collectors.liga_pokemon import LigaOffer
+from src.collectors.tcgcsv import reserve_note
 from src.collectors.tcgplayer import TCGReference
 from src.matching.normalization import (
     normalize_card_name,
@@ -174,12 +175,15 @@ def _gallery_ref(
     return found[0] if found else None
 
 
-def _drop_repeated(items: MatchResult) -> None:
+def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
     """A mesma carta chega uma vez por acabamento anunciado. Quando dois rotulos
     dao na MESMA versao (uns vendedores marcam "Foil", outros nada), fica so a
-    oferta mais barata. Linha certa e linha a conferir nao se substituem."""
+    oferta mais barata. Linha certa e linha a conferir nao se substituem.
+    ``unproven``: id() das linhas cuja VERSAO e incerta (a ressalva da coleta nao
+    conta): rotulos diferentes podem ser cartas diferentes e ficam todos."""
     def key_of(c: Comparison) -> tuple:
-        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1)
+        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1,
+                c.finish if id(c) in unproven else None)
 
     best: dict[tuple, Comparison] = {}
     for c in items:
@@ -229,6 +233,7 @@ def match_cards(
     }
 
     comparisons = MatchResult()
+    unproven: set[int] = set()
     resolved = resolved or {}
     for i, offer in enumerate(liga_offers):
         if offer.price_brl <= 0:
@@ -280,6 +285,11 @@ def match_cards(
                 comparisons.unpriced.append(offer)
                 continue
 
+        if i not in resolved and ref.source == "pokemontcg":
+            note = reserve_note(offer, ref.variant)
+            if note:
+                score = min(score, SET_NUMBER_SCORE)
+        version_score = score
         if offer.note:   # ressalva da coleta: margem igual, mas a linha pede conferencia
             score = min(score, SET_NUMBER_SCORE)
             note = "; ".join(filter(None, [note, offer.note]))
@@ -315,8 +325,10 @@ def match_cards(
                 match_note=note,
             )
         )
+        if version_score < 1:
+            unproven.add(id(comparisons[-1]))
 
-    _drop_repeated(comparisons)
+    _drop_repeated(comparisons, unproven)
     # ordena pela margem bruta (nao a arredondada)
     comparisons.sort(
         key=lambda c: calculate_margin(c.price_liga_brl, c.price_tcg_brl),

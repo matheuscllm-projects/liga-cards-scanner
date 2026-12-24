@@ -421,3 +421,41 @@ def test_linha_em_portugues_da_mesma_loja_nao_impede_a_prova(hidden):
     after = _row(7, "Português", extra=shop, hidden=hidden)
     assert liga_live.en_rows_complete(first, after + _row(99, cond="SP", extra=shop))
     assert not liga_live.en_rows_complete(first, after + _row(7, cond="SP", extra=shop))
+
+
+# --- versao sem acabamento no rotulo, "Non-Foil" e "Foil" que so acha a Reverse --------------------
+
+@pytest.mark.parametrize("product, finish, name", [
+    ("Umbreon (Master Ball Pattern)", "Master Ball", "Umbreon"), ("Umbreon (Master Ball Pattern)", "", "Umbreon (Master Ball Pattern)"),
+    ("Umbreon (Cosmos Holo)", "Cosmos", "Umbreon"), ("Umbreon (Goldenrod Game Corner)", "Goldenrod Game Corner", "Umbreon"),
+    ("Umbreon (105 Secret Rare)", "105 Secret Rare", "Umbreon")])
+def test_versao_sem_acabamento_com_preco_da_reverse_pede_conferencia(product, finish, name):
+    def got(prices):
+        return _one(_umbreon(finish, name=name), _table((product, prices)))
+    both = got({"Holofoil": 40.0, "Reverse Holofoil": 5.0})
+    assert both.ref.price_usd == 5.0 and both.score < 1 and "Reverse" in both.note
+    unpriced = got({"Holofoil": None, "Reverse Holofoil": 5.0})
+    assert unpriced.score < 1
+    for prices in ({"Reverse Holofoil": 5.0}, {"Holofoil": 5.0}, {"Holofoil": 5.0, "Reverse Holofoil": 40.0}):
+        assert (got(prices).ref.price_usd, got(prices).score) == (5.0, 1.0), prices
+
+
+@pytest.mark.parametrize("finish", ["Non-Foil", "NonFoil", "Non Foil", "SemFoil", "Sem Foil", "NaoFoil", "Não-Foil", "NonHolo", "Sem Holo",
+                                    "Não Holográfica", "NãoHolográfica"])
+def test_sem_foil_nunca_pega_o_preco_da_foil(finish):
+    got = _one(_umbreon(finish), _table(("Umbreon", {"Normal": 10.0, "Holofoil": 40.0, "Reverse Holofoil": 80.0})))
+    assert got.ref.price_usd == 10.0 and got.score < 1
+
+
+@pytest.mark.parametrize("finish", ["ReverseHolografica", "ReverseHolográfica", "Reverse Holografica", "ReverseFoil"])
+def test_reverse_holografica_colada_e_reverse(finish):
+    got = _one(_umbreon(finish), _table(("Umbreon", {"Normal": 10.0, "Reverse Holofoil": 80.0})))
+    assert got.ref.price_usd == 80.0 and "Reverse" in got.ref.variant
+
+
+@pytest.mark.parametrize("prices", [{"Holofoil": 40.0, "Reverse Holofoil": 5.0}, {"Normal": 1.0, "Reverse Holofoil": 5.0},
+                                    {"Reverse Holofoil": 5.0}, {"Holofoil": None, "Reverse Holofoil": 5.0}])
+@pytest.mark.parametrize("finish", ["Foil", "Holo", "Holofoil"])
+def test_foil_com_preco_da_reverse_nunca_sai_exato(finish, prices):
+    got = _one(_umbreon(finish), _table(("Umbreon", prices)))
+    assert "Reverse" in got.ref.variant and got.score < 1 and got.note

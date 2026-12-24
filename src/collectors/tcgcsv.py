@@ -94,9 +94,9 @@ _SAME_CARD_WORDS = {"full", "alternate", "alt", "art", "secret", "rare", "shiny"
 
 # Escritas juntas ou separadas: "Masterball", "Pre-Release", "MasterballFoil", "MirrorFoil", "Non-Holo".
 _GLUED = [(re.compile(rx), to) for rx, to in (
-    (r"mirror", " mirror "), (r"\bfoil(?=\w{3})", "foil "), (r"\b(?!(?:non|nao)?holo)(\w{3,}?)(holofoil|foil|holo)\b", r"\1 \2"),
+    (r"mirror", " mirror "), (r"\bfoil(?=\w{3})", "foil "), (r"\b(?!(?:non|nao)?holo)(\w{3,}?)(holofoil|holografica|foil|holo)\b", r"\1 \2"),
     (r"\bbolamestre\b", "bola mestre"), (r"\b(\w{2,}?)(?:ball|bola)\b", r"\1 ball"), (r"\bpre ?(?:release|lancamento)\b", "prerelease"),
-    (r"\b(?:non|nao) ?holo(?:foil)?\b", "nonholo"))]
+    (r"\b(?:non|nao|sem) ?(?:holo(?:foil|grafica)?|foil)\b", "nonholo"))]
 
 
 def label_words(text: str) -> list[str]:
@@ -346,7 +346,8 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
 
 def _finish_matches(words: set[str], finish: str, versioned: bool) -> bool:
     """O acabamento do preco achado e o que o rotulo da oferta diz? Na versao
-    especial (Master Ball...) sem "Foil" nem "Reverse" no rotulo, vale qualquer um."""
+    especial (Master Ball...) sem "Foil" nem "Reverse" no rotulo, vale qualquer um; se houver mais
+    de um e o preco for o da Reverse, resolve_card pede conferencia."""
     is_reverse = "reverse" in finish.lower()
     if "reverse" in words:
         return is_reverse
@@ -495,7 +496,8 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
           or _rival_without_price(words, product, same if versioned else standard)):
         notes.append(f"preço da versão {label}; outra versão está sem preço hoje, "
                      "confira o acabamento na oferta")
-    elif not _finish_matches(words, finish, versioned):
+    elif not _finish_matches(words, finish, versioned) or (      # versao sem acabamento no rotulo pode ser a Holofoil
+            versioned and "reverse" in finish.lower() and not words & {"reverse", "foil", "holo"} and len(product.prices) > 1):
         notes.append((f"a oferta diz {said}" if said else "a oferta está sem rótulo de acabamento")
                      + f", mas o preço é da versão {label}")
     ref = TCGReference(card_name=product.base, set_name=offer.set_name, price_usd=price,

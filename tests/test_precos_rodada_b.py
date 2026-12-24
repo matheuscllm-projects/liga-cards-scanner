@@ -402,7 +402,7 @@ def test_acabamento_dito_no_nome_escolhe_o_preco_certo():
     ("Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 20.0, 1.0),
     ("Foil + Master Ball", {"Reverse Holofoil": 20.0}, 20.0, 0.9),
     ("Reverse Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 50.0, 0.9),
-    ("Master Ball", {"Holofoil": 50.0, "Reverse Holofoil": 20.0}, 20.0, 1.0),  # sem acabamento
+    ("Master Ball", {"Holofoil": 50.0, "Reverse Holofoil": 20.0}, 20.0, 0.9),  # sem acabamento: pode ser a Holofoil
 ])
 def test_foil_na_versao_especial_prefere_holofoil(finish, subs, price, score):
     got = _one(_umbreon(finish), _table(("Umbreon (Master Ball Pattern)", subs)))

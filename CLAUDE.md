@@ -585,7 +585,11 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
   Quarta leva (24/12): qualificador de um lado só ("Red Cheeks", "Prize Pack", "Delta
   Species"...) vai para "validar", exceto arte, número e nome; "Mirror" também, sem mudar a
   escolha do produto; carta sem EN+NM só é "sem oferta" se o filtro trouxe linha nova visível, só em
-  inglês, com condição, sem leilão nem outro produto; senão conta como não lida.
+  inglês, com condição, sem leilão nem outro produto; senão conta como não lida. Linha que já
+  estava na página, com o mesmo id ou da mesma loja, não é nova. Releitura parcial mantém as
+  versões que faltaram (`kept` no checkpoint), com a data delas e aviso. Rótulo e qualificador
+  têm uma separação de palavras só (`tcgcsv.label_words`), e `version_label` diz se duas ofertas
+  são da mesma versão. Versão especial diferente não dá preço em nenhum dos sentidos.
   Regressões em `tests/test_precos_rodada_b.py` e `tests/test_precos_24_12.py`.
 
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da

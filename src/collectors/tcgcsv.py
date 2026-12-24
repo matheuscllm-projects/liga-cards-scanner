@@ -68,8 +68,8 @@ def split_name(name: str) -> tuple[str, tuple[str, ...]]:
 
 
 # ── acabamento ───────────────────────────────────────────────────────────
-_WORD_ALIASES = {"pokeball": "poke ball", "masterball": "master ball",
-                 "pokebola": "poke ball", "bola": "ball", "mestre": "master",
+_WORD_ALIASES = {"bola": "ball", "mestre": "master",
+                 "stamped": "stamp", "oversized": "oversize",
                  "primeira": "1st", "first": "1st", "1a": "1st", "reversa": "reverse",
                  "reverso": "reverse", "holofoil": "holo", "edition": "", "edicao": "",
                  "pattern": "", "padrao": "", "card": "", "carta": "", "de": "", "da": "",
@@ -92,11 +92,31 @@ _SAME_CARD_WORDS = {"full", "alternate", "alt", "art", "secret", "rare", "shiny"
                     "ghetsis", "giovanni", "cyrus", "lysandre"}
 
 
+# Escritas juntas ou separadas: "Masterball", "Pre-Release", "ReverseFoil", "MirrorFoil", "Non-Holo".
+_GLUED = [(re.compile(rx), to) for rx, to in (
+    (r"mirror", " mirror "), (r"\b(\w{2,}?)(?:ball|bola)\b", r"\1 ball"), (r"\bpre ?(?:release|lancamento)\b", "prerelease"),
+    (r"\b(revers[eao])(foil|holo\w*)\b", r"\1 \2"), (r"\b(?:non|nao) ?holo(?:foil)?\b", "nonholo"))]
+
+
+def label_words(text: str) -> list[str]:
+    """A unica separacao em palavras de rotulo e qualificador: qualquer sinal separa ("Mirror-Foil",
+    "Mirror/Foil", "Mirror+Foil"), menos o ponto de abreviacao ("1.ª") e o apostrofo."""
+    s = normalize_text(re.sub(r"[^\w\s.'’\u0300-\u036f]|_|\.(?=\w{3})", " ", text))
+    for rx, to in _GLUED:
+        s = rx.sub(to, s)
+    return s.split()
+
+
 def finish_words(label: str) -> set[str]:
-    label = re.sub(r"\bnon[\s-]*holo(?:foil)?\b", "nonholo", label, flags=re.IGNORECASE)
-    words = " ".join(_WORD_ALIASES.get(w, w)
-                     for w in normalize_text(re.sub(r"[+/-]", " ", label)).split())
-    return set(words.split())
+    return set(" ".join(_WORD_ALIASES.get(w, w) for w in label_words(label)).split())
+
+
+def version_label(card_name: str, finish: str) -> frozenset[str]:
+    """A versao que a oferta anuncia, igual em qualquer grafia: "Masterball" = "Master Ball Foil".
+    "Mirror" e "Pattern" sozinho nao dizem qual e, e por isso nao se misturam com os outros."""
+    said = " ".join([*re.findall(r"[(\[]([^)\]]*)", card_name), finish])
+    raw, words = set(label_words(said)), finish_words(said) - {"foil", "holo"}
+    return frozenset(words | (raw & {"mirror"}) | (set() if words else raw & {"pattern", "padrao"}))
 
 
 _ZEROS_RE = re.compile(r"(?<!\d)0+(?=\d)")
@@ -116,7 +136,7 @@ def odd_words(card_name: str, number: str) -> set[str]:
 
 def is_alternate_label(label: str) -> bool:
     """"Masterball" conta como "Master Ball"; "Pattern", que finish_words tira, tambem."""
-    return bool(_ALTERNATE_WORDS & (set(normalize_text(label).split()) | finish_words(label)))
+    return bool(_ALTERNATE_WORDS & (set(label_words(label)) | finish_words(label)))
 
 
 @dataclass
@@ -143,7 +163,7 @@ class Product:
         extra = told[len(own):] if told[:len(own)] == own else []
         said = " ".join([*extra, *quals])
         return (finish_words(" ".join(self.qualifiers))
-                - set(normalize_text(said).split()) - finish_words(said))
+                - set(label_words(said)) - finish_words(said))
 
     def is_alternate(self, offer_name: str) -> bool:
         """Versao especial (Master Ball, carimbada...) que o nome da oferta nao diz."""
@@ -158,7 +178,10 @@ class Product:
         words = self.version_words(offer_name)
         if not special:
             return True
-        extra = words - special
+        extra, missing = words - special, special - words
+        own = _ZEROS_RE.sub("", self.number)
+        if any(w in _ALTERNATE_WORDS or any(c.isdigit() for c in w) and _ZEROS_RE.sub("", w) != own for w in missing):
+            return True        # a oferta diz "Prerelease Staff", e o produto so "Prerelease"
         return bool(extra & _ALTERNATE_WORDS if special <= words else extra)
 
     def cheapest(self) -> float | None:
@@ -347,7 +370,7 @@ def _offer_label(offer: LigaOffer) -> tuple[set[str], str, str]:
 
 def _says_mirror(name: str, finish: str = "") -> bool:
     """"Mirror" nao tem significado documentado na Liga: nao escolhe produto, so pede conferencia."""
-    return "mirror" in normalize_text(" ".join([*split_name(name)[1], finish])).split()
+    return "mirror" in label_words(" ".join([*split_name(name)[1], finish]))
 
 
 def reserve_note(offer: LigaOffer, variant: str) -> str:
@@ -424,7 +447,7 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
                          + " ".join(chosen[0].qualifiers))
     else:
         chosen = standard or plain
-    if len(chosen) == 1:
+    if len(chosen) == 1 and (versioned or not special):   # rotulo sem versao: sempre o acabamento mais barato
         product = chosen[0]
         finish, price, note = _pick_finish(product, words, versioned)
         if note:
@@ -455,6 +478,10 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
     if _says_mirror(offer.card_name, offer.finish) and not _says_mirror(product.name, finish):
         notes.append("a oferta diz Mirror, e a versão na tabela não")
+
+    run = (product.version_words(text) & {"1st", "reverse"}) - words
+    if special and run:
+        notes.append("a versão na tabela é " + " ".join(product.qualifiers) + f", e a oferta não diz {' '.join(sorted(run))}")
 
     # Trava contra referencia inflada: compara com TODAS as versoes da carta.
     floor = min((p.cheapest() for p in same if p.cheapest()), default=price)

@@ -19,13 +19,12 @@ import re
 from dataclasses import dataclass
 
 from src.collectors.liga_pokemon import LigaOffer
-from src.collectors.tcgcsv import reserve_note
+from src.collectors.tcgcsv import reserve_note, version_label
 from src.collectors.tcgplayer import TCGReference
 from src.matching.normalization import (
     normalize_card_name,
     normalize_card_number,
     normalize_set_name,
-    normalize_text,
 )
 from src.pricing.currency import convert_usd_to_brl
 from src.pricing.margin import (
@@ -177,9 +176,6 @@ def _gallery_ref(
     return found[0] if found else None
 
 
-_SAME_LABEL = {"foil", "holo", "holofoil", "holografica", "normal", "extra"}
-
-
 def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
     """A mesma carta chega uma vez por acabamento anunciado. Quando dois rotulos
     dao na MESMA versao (uns vendedores marcam "Foil", outros nada), fica so a
@@ -187,13 +183,10 @@ def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
     ``unproven``: id() das linhas cuja VERSAO e incerta (a ressalva da coleta nao
     conta): rotulos diferentes podem ser cartas diferentes e ficam todos. So "Foil"
     contra nada e o mesmo rotulo: "Mirror", "Pattern" ou a bola, no acabamento ou
-    entre parenteses no nome, fazem outra linha."""
-    def label(c: Comparison) -> frozenset[str]:
-        said = " ".join([*re.findall(r"[(\[]([^)\]]*)", c.card_name), c.finish])
-        return frozenset(normalize_text(re.sub(r"[+/-]", " ", said)).split()) - _SAME_LABEL
-
+    entre parenteses no nome, fazem outra linha. "Masterball" = "Master Ball"."""
     def key_of(c: Comparison) -> tuple:
-        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1, label(c),
+        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1,
+                version_label(c.card_name, c.finish),
                 c.finish if id(c) in unproven else None)
 
     best: dict[tuple, Comparison] = {}
@@ -201,9 +194,9 @@ def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
         key = key_of(c)
         if c.liga_url and (key not in best or c.price_liga_brl < best[key].price_liga_brl):
             best[key] = c
-    labels: dict[str, set[str]] = {}
+    labels: dict[str, set[tuple[str, str]]] = {}
     for c in items:
-        labels.setdefault(c.liga_url, set()).add(c.finish)
+        labels.setdefault(c.liga_url, set()).add((c.card_name, c.finish))
     kept = [c for c in items if len(labels[c.liga_url]) == 1 or not c.liga_url
             or best[key_of(c)] is c]
     items.discards["mesma_versao"] += len(items) - len(kept)

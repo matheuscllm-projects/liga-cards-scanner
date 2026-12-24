@@ -1,6 +1,7 @@
 """24/12/2026: acabamento no nome do produto, versoes juntadas, pagina parcial, releitura que falha
 e arquivo da retomada proprio. Offline; os precos sao inventados."""
 import json
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -147,7 +148,7 @@ def test_sem_prova_de_que_a_lista_acabou_e_incompleta(first, after, done):
     _row(8, cond="SP", hidden=True), _row(8, cond=""), _row(8, cond="SP", extra='<div class="extras">Leilão</div>'),
     _row(8, cond="SP", extra='<div class="extras" title="Assinada"></div>')], ids=["oculta", "sem condição", "leilão", "outro produto"])
 def test_linha_nova_que_nao_prova_que_o_filtro_trouxe_o_resto(row):
-    assert not liga_live._en_row_ids(row)
+    assert not any(proof for _, _, proof in liga_live._rows(row))
     assert not liga_live.en_rows_complete(PT, PT + row)
     assert liga_live.en_rows_complete(PT, PT + row + SP) is bool(liga_live.parse_seller_offers(row, {})[0].condition)
 
@@ -202,10 +203,14 @@ def test_releitura_que_falha_mantem_a_oferta(chrome, monkeypatch, again):  # noq
     second = chrome.collect(resume=True)
     assert {o.card_name: (o.price_brl, bool(o.note)) for o in second} == {"Umbreon": (90.0, True), "Espeon": (80.0, False)}
     assert set(chrome.visits) == {"Umbreon"} and "Umbreon" in second.notes[0]
-    # leu direito e nao ha mais oferta: ai sim a antiga sai
+    # a releitura so achou linha SP: prova fraca de que a oferta acabou, entao ela fica, com aviso, ate vencer
     _load_after_filter(monkeypatch, chrome, SP)
     chrome.pages = {"Umbreon": PT_HIDDEN}
-    assert [o.card_name for o in chrome.collect(resume=True)] == ["Espeon"]
+    assert {o.card_name: bool(o.note) for o in chrome.collect(resume=True)} == {"Umbreon": True, "Espeon": False}
+    # leu inteiro e a oferta e outra: a antiga sai
+    chrome.pages = {"Umbreon": STORE.format("70,00")}
+    monkeypatch.setattr(chrome, "apply_en_filter", lambda self: True)
+    assert {o.card_name: (o.price_brl, bool(o.note)) for o in chrome.collect(resume=True)}["Umbreon"] == (70.0, False)
 
 
 # ── 5. retomada propria ──────────────────────────────────────────────────
@@ -227,3 +232,144 @@ def test_state_e_csv_proprios_nao_mexem_na_coleta_anterior(chrome, monkeypatch, 
     monkeypatch.setattr("sys.argv", args)                       # sem as opcoes: os arquivos de sempre
     assert collect_liga_live.main() == 0
     assert "Umbreon" in old_csv.read_text(encoding="utf-8") and "PRE" in json.loads(old_state.read_text(encoding="utf-8"))["sets"]
+
+
+# ── 6. revisao automatica de 210d0eb ─────────────────────────────────────
+URL = "https://liga/u"
+
+
+def _offer(finish, price, name="Umbreon"):
+    return LigaOffer(name, "Prismatic Evolutions", price, URL, card_number="059", finish=finish)
+
+
+def _age(path, hours):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for entry in data["sets"]["PRE"]["cards"].values():
+        for row in [entry, *entry.get("kept", [])]:
+            row["ts"] = (datetime.fromisoformat(row["ts"]) - timedelta(hours=hours)).isoformat()
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("finish, again", [("Master Ball", "Masterball"), ("Master Ball Foil", "Foil / Masterball")])
+def test_releitura_parcial_mantem_a_versao_que_faltou(tmp_path, finish, again):
+    path = tmp_path / "s.json"
+    liga_live.ScanState(path).mark("PRE", URL, "filtro_en_ausente", [_offer("", 10.0), _offer(finish, 200.0)])
+    _age(path, 3)
+    first = json.loads(path.read_text(encoding="utf-8"))["sets"]["PRE"]["cards"][URL]["ts"]
+    st = liga_live.ScanState(path, resume=True)
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 12.0)])
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 11.0)])                     # e mais uma, tambem parcial
+    got = liga_live.ScanState(path, resume=True).offers()
+    assert sorted((o.finish, o.price_brl) for o in got) == [("", 11.0), (finish, 200.0)] and all(o.note for o in got)
+    kept = next(o for o in got if o.finish)
+    assert first[:10] in kept.note and got.oldest_price_at == first and not st.is_done("PRE", URL)
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 11.0), _offer(again, 90.0)])  # voltou, com outra grafia
+    assert sorted(o.price_brl for o in st.offers()) == [11.0, 90.0]
+    st.mark("PRE", URL, "ok", [_offer("", 11.0)])                                      # leitura inteira manda
+    assert [(o.finish, o.note) for o in st.offers()] == [("", "")]
+
+
+def test_versao_guardada_velha_nao_volta(tmp_path):
+    path = tmp_path / "s.json"
+    st = liga_live.ScanState(path)
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 10.0), _offer("Master Ball", 200.0)])
+    _age(path, liga_live.MAX_OFFER_AGE_HOURS - 1)
+    st = liga_live.ScanState(path, resume=True)
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 12.0)])
+    _age(path, 2)
+    assert [o.finish for o in liga_live.ScanState(path, resume=True).offers()] == [""]
+
+
+def test_sem_oferta_na_releitura_nao_apaga_a_que_foi_lida_em_parte(tmp_path):
+    st = liga_live.ScanState(tmp_path / "s.json")
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("Master Ball", 200.0)])
+    st.mark("PRE", URL, "sem_oferta_en_nm")
+    assert [(o.price_brl, bool(o.note)) for o in st.offers()] == [(200.0, True)] and not st.is_done("PRE", URL)
+
+
+SEPARATORS = ["-", " - ", "/", "+", " + ", "_", ",", ", ", ";", "|", "&", " & ", ":", ".", "–", "*", " "]
+
+
+@pytest.mark.parametrize("sep", SEPARATORS)
+def test_separador_do_rotulo_nao_muda_o_resultado(sep):
+    table = _table(("Umbreon", {"Holofoil": 10.0}), ("Umbreon (Master Ball Pattern)", {"Holofoil": 80.0}))
+    for name, finish, price, exact in [
+            ("Umbreon", f"Mirror{sep}Foil", 10.0, False), ("Umbreon", f"Foil{sep}Mirror", 10.0, False),
+            (f"Umbreon (Mirror{sep}Foil)", "", 10.0, False), ("Umbreon", f"Master Ball{sep}Mirror", 80.0, False),
+            ("Umbreon", f"Masterball{sep}Foil", 80.0, False), (f"Umbreon (Foil{sep}Masterball)", "", 80.0, False)]:
+        got = _one(_umbreon(finish, name=name), table)
+        assert (got.ref.price_usd, got.score == 1) == (price, exact), (name, finish, got)
+        assert "reconhecido" not in got.note and ("Mirror" in got.note or "Mirror" not in name + finish), (name, finish, got.note)
+        assert bool(tcgcsv.reserve_note(_umbreon(finish, name=name), "holofoil")), (name, finish)
+    assert _one(_umbreon(f"Reverse{sep}Foil"), _table(("Umbreon", {"Reverse Holofoil": 5.0}))).score == 1.0
+
+
+def test_mirror_colado_ainda_pede_conferencia():
+    for finish in ("MirrorFoil", "FoilMirror", "Mirror-foil"):
+        got = _one(_umbreon(finish), _table(("Umbreon", {"Holofoil": 10.0})))
+        assert got.score < 1 and "Mirror" in got.note and tcgcsv.reserve_note(_umbreon(finish), "holofoil")
+
+
+SAME = [("Masterball", "Master Ball"), ("Master-Ball", "Master Ball"), ("Bola Mestre", "Master Ball"), ("Pokeball", "Poke Ball"),
+        ("Poké Ball", "Poke Ball"), ("Pokébola", "Poke Ball"), ("Loveball", "Love Ball"), ("Friend-Ball", "Friend Ball"),
+        ("Pre-Release", "Prerelease"), ("Pré Release", "Prerelease"), ("Stamped", "Stamp"), ("Oversized", "Oversize"),
+        ("1ª Edição", "1st Edition"), ("First Edition", "1st Edition"), ("Primeira Edição", "1st Edition"),
+        ("Reversa", "Reverse"), ("Reverse Holofoil", "Reverse Holo"), ("Master Ball Pattern", "Master Ball")]
+
+
+@pytest.mark.parametrize("one, two", SAME)
+def test_grafias_da_mesma_versao_dao_uma_linha_e_o_mesmo_preco(one, two):
+    name = f"Umbreon ({two})"
+    table = _table(("Umbreon", {"Holofoil": 10.0, "1st Edition Holofoil": 60.0, "Reverse Holofoil": 5.0}), (name, {"Holofoil": 80.0}))
+    a, b = _one(_umbreon(one), table), _one(_umbreon(two), table)
+    assert (a.ref.price_usd, a.ref.url, a.score) == (b.ref.price_usd, b.ref.url, b.score)
+    assert _rows(("Umbreon", one, 20.0), ("Umbreon", two, 90.0)) == [20.0]
+    assert _rows((f"Umbreon ({one})", "", 20.0), (name, "", 90.0)) == [20.0]
+
+
+def test_versao_incerta_continua_em_linha_separada():
+    offers = [_offer("Masterball", 20.0), _offer("Master Ball", 90.0)]
+    ref = TCGReference("Umbreon", "Prismatic Evolutions", 50.0, "https://t/1", card_number="059", variant="Holofoil")
+    for score, kept in ((1.0, 1), (0.9, 2)):
+        got = match_cards(offers, [ref], 5.0, resolved={i: tcgcsv.Resolved(ref, score, "" if score == 1 else "x") for i in (0, 1)})
+        assert len(got) == kept and min(c.price_liga_brl for c in got) == 20.0
+
+
+@pytest.mark.parametrize("offer, product", [
+    ("Prerelease Staff", "Prerelease"), ("Prerelease", "Prerelease Staff"), ("Staff Prerelease", "Staff"), ("League Winner", "League"),
+    ("League", "League Winner"), ("Master Ball Stamped", "Master Ball Pattern"), ("Cosmos Staff", "Cosmos Holo"), ("Staff 2019", "Staff 2018"),
+    ("Staff 2019", "Staff")])
+@pytest.mark.parametrize("in_name", [False, True])
+def test_outra_versao_especial_nunca_da_o_preco(offer, product, in_name):
+    given = _umbreon(name=f"Umbreon ({offer})") if in_name else _umbreon(offer)
+    assert _one(given, _table((f"Umbreon ({product})", {"Holofoil": 80.0}))) is None
+    got = _one(given, _table(("Umbreon", {"Holofoil": 10.0}), (f"Umbreon ({product})", {"Holofoil": 5.0})))
+    assert got.ref.price_usd == 10.0 and got.score < 1
+    got = _one(given, _table(("Umbreon", {"Holofoil": 10.0, "Reverse Holofoil": 3.0}), (f"Umbreon ({product})", {"Holofoil": 5.0})))
+    assert got.ref.price_usd == 3.0 and got.score < 1      # "usei a versao mais barata": a mais barata mesmo
+
+
+@pytest.mark.parametrize("extra", ["1st Edition", "Reverse Holofoil", "First Edition", "Reverse"])
+@pytest.mark.parametrize("finish", ["Foil", ""])
+def test_tiragem_so_no_nome_do_produto_especial_pede_conferencia(extra, finish):
+    table = _table((f"Umbreon (Master Ball Pattern) ({extra})", {"Holofoil": 80.0}))
+    got = _one(_umbreon(finish, name="Umbreon (Master Ball)"), table)
+    assert got.ref.price_usd == 80.0 and got.score < 1 and got.note
+    same = _one(_umbreon(f"Master Ball {extra}"), _table((f"Umbreon (Master Ball Pattern) ({extra})", {
+        "1st Edition Holofoil" if "Edition" in extra else "Reverse Holofoil": 80.0})))
+    assert (same.score, same.note) == (1.0, "")
+
+
+@pytest.mark.parametrize("first, after", [
+    (_row(7, cond=""), _row(7, cond="SP")), (_row(7, "Português"), _row(7, cond="SP")), (_row(7, cond="SP", hidden=True), _row(7, cond="SP"))])
+def test_linha_que_so_ficou_legivel_nao_e_linha_nova(first, after):
+    assert not liga_live.en_rows_complete(PT + first, PT + after)
+    assert liga_live.en_rows_complete(PT + first, PT + after + _row(8, cond="SP"))
+
+
+def test_linha_antiga_com_id_novo_nao_e_linha_nova():
+    def row(sid, seller, cond="SP", extra=""):
+        return _row(sid, cond=cond, extra=f'<a href="?view=mp/showcase&id={seller}"></a>' + extra)
+    assert not liga_live.en_rows_complete(PT + row(7, 55), PT + row(99, 55))
+    assert not liga_live.en_rows_complete(PT + row(7, 55, cond=""), PT + row(99, 55))
+    assert liga_live.en_rows_complete(PT + row(7, 55), PT + row(99, 55) + row(100, 56))

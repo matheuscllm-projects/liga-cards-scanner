@@ -237,13 +237,14 @@ def test_resume_nao_mistura_ofertas_de_outro_set(tmp_path):
     assert [o.card_name for o in st.offers({"PRE": ""})] == ["Y"]
 
 
-def test_pagina_vazia_ou_sem_filtro_en_nao_vira_sem_oferta(chrome):
+def test_pagina_vazia_ou_sem_filtro_en_nao_vira_sem_oferta(chrome, monkeypatch):
     chrome.pages = {"A": "<html></html>"}
     assert "NÃO foram lidas" in chrome.collect().notes[0]
-    # com o filtro valendo, a Liga esconde quem nao e Ingles (fixture real)
+    # com o filtro valendo, a Liga esconde quem nao e Ingles (fixture real); sem linha nova, nada prova que acabou
+    monkeypatch.setattr(liga_live, "EN_FILTER_WAIT_S", 0)
     chrome.pages = {"A": STORE.format("60,00").replace("Inglês", "Português").replace(
         'class="store"', 'class="store" style="display:none"')}
-    assert chrome.collect().notes == []            # so PT, com filtro: conclusao valida
+    assert "NÃO foram lidas" in chrome.collect().notes[0]
     chrome.en_filter = False
     assert "filtro de idioma" in chrome.collect().notes[0]
 

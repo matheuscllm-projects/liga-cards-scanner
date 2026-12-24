@@ -582,7 +582,10 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
   diferentes numa linha só; acabamento dito no nome ("(Reverse Foil)") vale como rótulo;
   carta de nome igual ao da estampa ("Poké Ball") não pega o preço dela; vendedor visível
   sem idioma não prova que o filtro de Inglês funcionou.
-  Regressões em `tests/test_precos_rodada_b.py`.
+  Quarta leva (24/12): qualificador de um lado só ("Red Cheeks", "Prize Pack", "Delta
+  Species"...) vai para "validar", exceto arte, número e nome; "Mirror" também; carta sem
+  EN+NM só é "sem oferta" se o filtro trouxe linha nova em inglês, senão conta como não lida.
+  Regressões em `tests/test_precos_rodada_b.py` e `tests/test_precos_24_12.py`.
 
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da
   oferta (Master Ball, Reverse, 1ª edição...) pela tabela do tcgcsv.com, com

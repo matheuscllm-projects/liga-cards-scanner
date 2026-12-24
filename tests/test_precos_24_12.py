@@ -5,13 +5,13 @@ import json
 import pytest
 
 from src import collect_liga_live
-from src.collectors import liga_live
+from src.collectors import liga_live, tcgcsv
 from src.collectors.liga_live import LigaOffer
 from src.collectors.tcgplayer import TCGReference
 from src.matching.card_matcher import match_cards
 from tests.test_revisao_2026_12_22 import STORE, chrome  # noqa: F401
 from tests.test_precos_rodada_b import _table
-from tests.test_versao_e_colecoes import _one, _umbreon
+from tests.test_versao_e_colecoes import _one, _set, _umbreon
 
 SELLER = STORE.replace('<div class="store">', '<div class="store"><a href="?view=mp/showcase&id={}"></a>')
 
@@ -42,6 +42,56 @@ def test_mesma_tiragem_dos_dois_lados_continua_exata(name, finish, product, sub)
     assert (got.ref.price_usd, got.score, got.note) == (50.0, 1.0, "")
 
 
+# ── 1b. qualificador de um lado so, fora de qualquer lista ────────────────
+ODD = ["Red Cheeks", "Pokemon Center", "No Rarity", "4th Print", "Unlimited", "Prize Pack", "Gold Border", "Delta Species"]
+
+
+def _review(name, product, finish="", sub="Holofoil"):
+    got = _one(_umbreon(finish, name=name), _table((product, {sub: 50.0})))
+    return got is None or (got.score < 1 and bool(got.note))
+
+
+@pytest.mark.parametrize("finish", ["", "Foil"])
+@pytest.mark.parametrize("qual", ODD)
+def test_qualificador_so_no_produto_pede_conferencia(qual, finish):
+    assert _review("Umbreon", f"Umbreon ({qual})", finish)
+
+
+@pytest.mark.parametrize("qual", [*ODD, "Promo", "Galaxy", "Assinada", "Yellow Cheeks", "1999-2000", "1999", "Qualquer Coisa"])
+def test_qualificador_so_na_oferta_pede_conferencia(qual):
+    assert _review(f"Umbreon ({qual})", "Umbreon")
+    assert tcgcsv.reserve_note(_umbreon(name=f"Umbreon ({qual})"), "holofoil")
+
+
+@pytest.mark.parametrize("name, product, sub", [
+    *[(f"Umbreon ({q})", f"Umbreon ({q})", "Holofoil") for q in ODD],
+    *[("Umbreon", f"Umbreon ({q})", "Holofoil") for q in (
+        "Alternate Art Secret", "Alternate Full Art", "Secret Rare", "059 Full Art", "059", "A", "Ghetsis")],
+    ("Umbreon (Alternate Art)", "Umbreon", "Holofoil"), ("Umbreon (059/131)", "Umbreon", "Holofoil"),
+    ("Umbreon (Unlimited)", "Umbreon", "Unlimited Holofoil"), ("Umbreon", "Umbreon", "Holofoil")])
+def test_qualificador_igual_da_arte_ou_do_nome_continua_exato(name, product, sub):
+    assert not _review(name, product, sub=sub)
+
+
+def test_numero_da_propria_carta_com_zero_e_empate_de_preco():
+    tables = {23821: _set(("Beedrill (H4)", "H04/H32", {"Holofoil": 50.0}))}
+    assert _one(_umbreon(name="Beedrill", number="H04"), tables).score == 1.0
+    got = _one(_umbreon("Foil"), _table(("Umbreon", {"Reverse Holofoil": 50.0, "Holofoil": 50.0})))
+    assert (got.ref.variant, got.score) == ("Holofoil", 1.0)
+
+
+def test_professor_do_nome_continua_exato_e_numero_de_outra_carta_nao():
+    table = _table(("Professor's Research (Professor Magnolia)", {"Holofoil": 50.0}))
+    assert _one(_umbreon(name="Professor's Research"), table).score == 1.0
+    assert _review("Umbreon", "Umbreon (151)")
+
+
+# ── 1c. "Mirror" nao tem significado documentado ─────────────────────────
+@pytest.mark.parametrize("name, finish", [("Umbreon", "Mirror"), ("Umbreon", "Mirror Foil"), ("Umbreon (Mirror)", "")])
+def test_mirror_pede_conferencia(name, finish):
+    assert _review(name, "Umbreon", finish)
+
+
 # ── 2. rotulos diferentes na mesma URL nao viram uma linha ───────────────
 def _rows(*offers):
     ref = TCGReference("Umbreon", "Prismatic Evolutions", 100.0, "https://t/1", card_number="059", variant="Holofoil")
@@ -63,6 +113,32 @@ PT_HIDDEN = STORE.format("5,00").replace("Inglês", "Português").replace('class
 NO_CONDITION = '<div class="store"><div class="new-price">R$ 90,00</div><div class="lang"><img title="Inglês"></div></div>'
 
 
+ROW = '<div class="store" id="mpline_1_{}"{}><div class="new-price">R$ {}</div><div class="lang"><img title="{}"></div>{}</div>'
+QUALITY = '<div class="quality quality_{0}">{0}</div>'
+
+
+def _row(sid, lang="Inglês", cond="NM", hidden=False, price="90,00", extra=""):
+    return ROW.format(sid, ' style="display:none"' if hidden else "", price, lang, (QUALITY.format(cond) if cond else "") + extra)
+
+
+PT, SP = _row(1, "Português", hidden=True), _row(2, cond="SP")
+
+
+@pytest.mark.parametrize("first, after, done", [
+    (PT, PT, False), (PT + SP, PT + SP, False), (PT, PT + _row(9, "Português", hidden=True), False),     # nada novo em ingles
+    (PT, PT + SP, True), (PT + SP, PT + SP + _row(3, cond="MP"), True), (_row(4), _row(4), True)])
+def test_sem_prova_de_que_a_lista_acabou_e_incompleta(first, after, done):
+    assert liga_live.en_rows_complete(first, after) is done
+
+
+def test_leilao_e_outro_produto_sem_condicao_nao_deixam_a_carta_incompleta():
+    auction = _row(5, cond="", extra='<div class="extras">Leilão</div>')
+    signed = _row(6, cond="", extra='<div class="extras" title="Assinada"></div>')
+    assert liga_live.parse_seller_offers(auction, {})[0].auction and liga_live.parse_seller_offers(signed, {})[0].other_product
+    assert liga_live.en_rows_complete(_row(4), _row(4) + auction + signed)
+    assert not liga_live.en_rows_complete(_row(4), _row(4) + _row(7, cond=""))
+
+
 @pytest.mark.parametrize("after", [PT_HIDDEN, PT_HIDDEN + NO_CONDITION, _seller("80,00", 2)])
 def test_oferta_que_some_depois_do_filtro_e_relida(chrome, monkeypatch, after):  # noqa: F811
     def click(self):
@@ -78,8 +154,19 @@ def test_oferta_que_some_depois_do_filtro_e_relida(chrome, monkeypatch, after): 
     assert [o.price_brl for o in chrome.collect(resume=True)] == [90.0] and chrome.visits == ["Umbreon"]
 
 
-def test_pagina_so_com_portugues_continua_sem_oferta(chrome):  # noqa: F811
-    chrome.pages = {"Umbreon": PT_HIDDEN}
+def _load_after_filter(monkeypatch, chrome, extra):
+    def click(self):
+        self.html += extra
+        return True
+    monkeypatch.setattr(chrome, "apply_en_filter", click)
+
+
+def test_so_portugues_na_primeira_pagina_so_e_sem_oferta_se_o_filtro_trouxe_linhas(chrome, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(liga_live, "EN_FILTER_WAIT_S", 0)
+    chrome.pages = {"Umbreon": PT}
+    first = chrome.collect()
+    assert first == [] and "NÃO foram lidas" in first.notes[0]
+    _load_after_filter(monkeypatch, chrome, SP)
     first = chrome.collect()
     assert first == [] and first.notes == []
 
@@ -95,7 +182,7 @@ def test_releitura_que_falha_mantem_a_oferta(chrome, monkeypatch, again):  # noq
     assert {o.card_name: (o.price_brl, bool(o.note)) for o in second} == {"Umbreon": (90.0, True), "Espeon": (80.0, False)}
     assert set(chrome.visits) == {"Umbreon"} and "Umbreon" in second.notes[0]
     # leu direito e nao ha mais oferta: ai sim a antiga sai
-    monkeypatch.setattr(chrome, "apply_en_filter", lambda self: True)
+    _load_after_filter(monkeypatch, chrome, SP)
     chrome.pages = {"Umbreon": PT_HIDDEN}
     assert [o.card_name for o in chrome.collect(resume=True)] == ["Espeon"]
 

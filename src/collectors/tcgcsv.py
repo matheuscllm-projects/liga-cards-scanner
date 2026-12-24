@@ -74,7 +74,7 @@ _WORD_ALIASES = {"pokeball": "poke ball", "masterball": "master ball",
                  "reverso": "reverse", "holofoil": "holo", "edition": "", "edicao": "",
                  "pattern": "", "padrao": "", "card": "", "carta": "", "de": "", "da": "",
                  "sombra": "shadowless", "erro": "error", "misprint": "error",
-                 "extra": "", "normal": "", "holografica": "holo", "mirror": ""}
+                 "extra": "", "normal": "", "holografica": "holo"}
 
 
 # Qualificador do TCGplayer que diz "outra versao da mesma carta" (as demais, como
@@ -85,9 +85,11 @@ _ALTERNATE_WORDS = {"pattern", "ball", "symbol", "stamp", "stamped", "staff", "p
 _FINISH_WORDS = {"foil", "holo", "reverse", "1st"}
 
 
-# Dito no nome do produto, muda o preco e nem sempre vira acabamento na tabela: "(Reverse
-# Holofoil)", "(Gold Foil)", "(Non-Holo)", "(Shadowless)".
-_PRINT_WORDS = _FINISH_WORDS | {"nonholo", "shadowless", "error"}
+# O que um qualificador pode dizer sem ser outra impressao: a arte, cuja carta tem numero
+# proprio ("Alternate Art Secret"), e quem aparece no nome ("Boss's Orders (Ghetsis)"). O
+# resto ("Red Cheeks", "Prize Pack"...), so de um lado, vai p/ conferir.
+_SAME_CARD_WORDS = {"full", "alternate", "alt", "art", "secret", "rare", "shiny", "prime",
+                    "ghetsis", "giovanni", "cyrus", "lysandre"}
 
 
 def finish_words(label: str) -> set[str]:
@@ -95,6 +97,21 @@ def finish_words(label: str) -> set[str]:
     words = " ".join(_WORD_ALIASES.get(w, w)
                      for w in normalize_text(re.sub(r"[+/-]", " ", label)).split())
     return set(words.split())
+
+
+_ZEROS_RE = re.compile(r"(?<!\d)0+(?=\d)")
+
+
+def odd_words(card_name: str, number: str) -> set[str]:
+    """Palavras dos qualificadores do nome que podem ser outra impressao da carta. O numero
+    da propria carta, a letra ("Unown (A)") e o professor da Professor's Research nao sao."""
+    base, quals = split_name(card_name)
+    if normalize_text(base).startswith("professor"):
+        quals = tuple(q for q in quals if not normalize_text(q).startswith("professor "))
+    own = _ZEROS_RE.sub("", number)      # "Umbreon (H30)" e a H30/H32; "(H4)", a H04/H32
+    return {w for w in finish_words(" ".join(quals)) - _SAME_CARD_WORDS
+            if not (len(w) == 1 and w.isalpha())
+            and not (any(c.isdigit() for c in w) and _ZEROS_RE.sub("", w) == own)}
 
 
 def is_alternate_label(label: str) -> bool:
@@ -299,7 +316,7 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
     priced = {s: subs[s] for s in fits if subs[s]}
     if not priced:
         return "", None, note
-    best = min(priced, key=priced.get)
+    best = min(sorted(priced), key=priced.get)   # empate: sempre o mesmo, Holofoil antes de Reverse
     return best, priced[best], note
 
 
@@ -332,6 +349,8 @@ def reserve_note(offer: LigaOffer, variant: str) -> str:
     """Ressalva da fonte reserva (pokemontcg.io), que da um preco so por carta: a
     variante dele ("reverseHolofoil") e a que a oferta diz? "" = e."""
     words, _, said = _offer_label(offer)
+    if odd_words(offer.card_name, normalize_card_number(offer.card_number)) - words:
+        return f"a oferta diz {offer.card_name}, e a fonte reserva não separa essa versão"
     finish = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", variant)   # "1stEdition" -> "1st Edition"
     got = finish_words(finish) - {"unlimited"}
     if (words - _FINISH_WORDS - {"unlimited"} == got - _FINISH_WORDS
@@ -415,14 +434,17 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
     if not price:
         return None, name_ok
     told = finish_words(" ".join(offer_quals)) - _FINISH_WORDS
+    # qualificador de um lado so: outra impressao, a menos que faca parte do nome
+    only_ref = product.version_words(text) & odd_words(product.name, product.number) - words
+    only_offer = (odd_words(offer.card_name, product.number) - _FINISH_WORDS
+                  - finish_words(f"{product.name} {finish}"))
     if (not special and product.version_words(text)
             and told - finish_words(" ".join(product.qualifiers))):
         notes.append(f"a oferta diz ({' '.join(offer_quals)}), mas a versão na tabela é "
                      + " ".join(product.qualifiers))
-    elif not special and product.version_words(text) and finish_words(
-            " ".join(product.qualifiers)) & _PRINT_WORDS and product.version_words(text) - words:
+    elif not special and only_ref:
         notes.append("a versão na tabela é " + " ".join(product.qualifiers) + ", e a oferta não diz")
-    elif (words | told) & _PRINT_WORDS - _FINISH_WORDS - finish_words(" ".join(product.qualifiers)):
+    elif only_offer:
         notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
 
     # Trava contra referencia inflada: compara com TODAS as versoes da carta.

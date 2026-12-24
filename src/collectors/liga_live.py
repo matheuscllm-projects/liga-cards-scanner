@@ -501,11 +501,20 @@ def _en_nm(html: str) -> list[SellerOffer]:
 def en_rows_complete(first_html: str, html: str) -> bool:
     """As linhas da Liga chegaram inteiras depois do filtro? Nao, se um vendedor
     EN+NM que ja estava na pagina sumiu, ou se ha vendedor EN ainda sem a condicao:
-    "nao tem oferta EN" seria conclusao falsa."""
-    if any(o.is_en and not o.condition for o in parse_seller_offers(html, {})):
+    "nao tem oferta EN" seria conclusao falsa. Sem nenhuma oferta EN+NM, a unica prova
+    de que o filtro trouxe o resto e uma linha em ingles que a primeira pagina nao tinha."""
+    if any(o.is_en and not o.condition and not o.auction and not o.other_product
+           for o in parse_seller_offers(html, {})):
         return False
     before, now = Counter(o.seller for o in _en_nm(first_html)), Counter(o.seller for o in _en_nm(html))
-    return not before - now
+    if before - now:
+        return False
+    return bool(now) or bool(_en_row_ids(html) - _en_row_ids(first_html))
+
+
+def _en_row_ids(html: str) -> set[str]:
+    return {str(s["id"]) for s in _soup(html).select("div.store[id]")
+            if any("ingl" in (i.get("title") or "").lower() for i in s.select("div.lang img"))}
 
 
 def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:

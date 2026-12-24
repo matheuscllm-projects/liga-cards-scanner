@@ -243,9 +243,9 @@ def test_falha_do_filtro_tira_a_linha_do_verde(
     monkeypatch.setattr(main_module, "REPORTS_DIR", tmp_path / "r")
     [item] = main_module.run()
     text = capsys.readouterr().out
-    # preco, margem e situacao sao os mesmos; so muda onde a linha aparece
-    assert (item.price_liga_brl, item.price_tcg_brl, item.status) == (90.0, 440.0, "approved")
-    assert item.margin_percent == 79.55 and item.match_score == score
+    # os precos sao os mesmos; sem o filtro, a linha sai do calculo de arbitragem
+    assert (item.price_liga_brl, item.price_tcg_brl, item.status) == (90.0, 440.0, "approved" if filter_ok else "review")
+    assert item.margin_percent == (79.55 if filter_ok else None) and item.match_score == score
     assert ("## 🟢 Aprovados (match exato)\n\n> Nenhum" in text) == (not filter_ok)
     assert ("lida sem o filtro de Inglês" in item.match_note) == (not filter_ok)
 

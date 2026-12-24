@@ -67,7 +67,7 @@ aprovados ordenados por maior margem:
 ```
 Margem venda % = ((TCG_BRL − Liga_BRL) / TCG_BRL) × 100   (BRUTA, sobre a venda, sem taxas)
 ROI aquisição % = ((TCG_BRL − Liga_BRL) / Liga_BRL) × 100   (só informativo: nunca filtra, classifica nem ordena)
-Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
+Aprovado  ⇔  match exato  E  preço_liga ≥ R$50  E  margem ≥ 30%
 ```
 
 > **Margem é BRUTA e sobre a VENDA** (decisão do dono, 2026-11-24; corte 30 inalterado, agora sobre a venda; compra ou ref ≤ 0 → `None`): só a diferença de preço entre os dois produtos. O scanner
@@ -151,9 +151,9 @@ Desde 2026-07-02 a entrega é o **formato padrão da frota** (espelho do
 
 1. **🟢 Aprovados (match exato)** — margem em **negrito**:
    `| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |`
-2. **⚠️ Aprovados com match fuzzy (validar manualmente)** — mesmas colunas + `Match` (score); o caveat fica no título da seção (padrão MYP), não numa coluna Nota.
-3. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
-4. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
+2. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
+3. **⚠️ A conferir (fora do cálculo de arbitragem)** — `match_score` < 1: status `review`, margem, ROI e Dif em `—`, fora do ranking e dos totais; os dois preços, os dois links e o motivo ficam. Regra do dono (24/12/2026): "Na dúvida, excluir a oferta do cálculo de arbitragem." No XLSX, aba própria.
+4. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
 
 - **Carta** = nome **+ número**, SEM `#` (ex. `Umbreon ex 161`, estilo MYP). O número vem de `Comparison.card_number`; sem número, só o nome; não duplica se já está no nome.
 - **Dif** = lucro bruto em R$ (`TCG R$ − Liga R$`).
@@ -229,7 +229,7 @@ barrado pelo Cloudflare). Pontos-chave:
 |---|---|---|
 | `LIGA_USD_BRL_RATE` | `5.20` | float / `auto` (cotação ao vivo AwesomeAPI, fallback 5.20) |
 | `LIGA_OFFERS_SOURCE` | `mock` | `mock` / `csv` / `live` (coleta ao vivo) / `http` (stub) |
-| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish,note]`; `note` = ressalva da coleta, leva a linha para "validar"; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
+| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish,note]`; `note` = ressalva da coleta, leva a linha para "A conferir"; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
 | `LIGA_SETS` | — | códigos de set p/ `live` via env (ex. `PRE,SSP`); a CLI `collect_liga_live.py` é o caminho preferido |
 | `LIGA_LIVE_HEADLESS` | — | `1` = Chrome headless no modo `live` via env (mesmo aviso da flag `--headless`) |
 | `LIGA_LIVE_RESUME` | — | `1` = retoma do checkpoint no modo `live` via env (equivale a `--resume`) |
@@ -355,15 +355,15 @@ src/reporting/
 - **Como escolhe:** coleção + número + nome acham a carta; o campo "Extra" do vendedor
   (coluna `finish` do CSV) escolhe a versão. Sem "Extra" = versão comum. "Extra" que não
   dá para entender = a versão **mais barata**.
-- **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "validar",
+- **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "A conferir",
   com o motivo ao lado. O verde nunca depende só do rótulo.
-  Também vai para "validar" quando o rótulo não combina com o preço achado ou outra
+  Também vai para "A conferir" quando o rótulo não combina com o preço achado ou outra
   versão ou acabamento possível está sem preço no dia.
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
   Master Ball, carimbada etc. Nem uma versão especial recebe o preço de outra
   ("Prerelease" x "Prerelease Staff").
 - **Fonte reserva:** a variante do pokemontcg.io também é conferida; se não é a que a
-  oferta diz, a linha vai para "validar".
+  oferta diz, a linha vai para "A conferir".
 - **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam

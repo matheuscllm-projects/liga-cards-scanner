@@ -10,6 +10,8 @@ from src.collectors import liga_live, tcgcsv
 from src.collectors.liga_live import LigaOffer
 from src.collectors.tcgplayer import TCGReference
 from src.matching.card_matcher import match_cards
+from src.reporting.markdown import build_markdown
+from src.reporting.xlsx import write_xlsx
 from tests.test_revisao_2026_12_22 import STORE, chrome  # noqa: F401
 from tests.test_precos_rodada_b import _table
 from tests.test_versao_e_colecoes import _one, _set, _umbreon
@@ -502,3 +504,38 @@ def test_non_foil_so_vale_acabamento_nao_holografico(finish, product):
 def test_sem_o_acabamento_na_tabela_a_tiragem_dita_ainda_vale(finish, price):
     got = _one(_umbreon(finish), _table(("Umbreon", {"1st Edition Holofoil": 300.0, "Unlimited Holofoil": 20.0})))
     assert got.ref.price_usd == price and got.score < 1
+
+
+# --- "a conferir" fora do calculo de arbitragem (decisao do Matheus, 24/12/2026) ---------------------
+def _conferir_e_certas():
+    ref = TCGReference("Umbreon", "Prismatic Evolutions", 100.0, "https://t/1", card_number="059", variant="Holofoil")
+    def offer(price, url, note=""):
+        return LigaOffer("Umbreon", "Prismatic Evolutions", price, url, card_number="059", finish="Foil", note=note)
+    return match_cards([offer(60.0, "https://liga/duvida", "lida sem o filtro"), offer(300.0, "https://liga/certa"),
+                        offer(450.0, "https://liga/cara"), offer(10.0, "https://liga/barata", "lida sem o filtro")], [ref], 5.0)
+
+
+def test_a_conferir_nao_tem_margem_nem_entra_no_ranking():
+    out = _conferir_e_certas()
+    assert [(c.liga_url[13:], c.status, c.margin_percent) for c in out] == [
+        ("certa", "approved", 40.0), ("cara", "rejected", 10.0), ("duvida", "review", None), ("barata", "review", None)]
+    assert [c.roi_percent is None for c in out] == [False, False, True, True]
+    assert all(c.price_liga_brl and c.price_tcg_usd and c.match_note for c in out[2:])       # o que se precisa para conferir
+
+
+def test_a_conferir_sai_em_lista_a_parte_sem_lucro_e_fora_do_total():
+    text = build_markdown(_conferir_e_certas(), 5.0)
+    assert "2 ofertas comparadas, 1 aprovadas" in text and "2 a conferir, fora do cálculo" in text
+    before, after = text.split("## ⚠️ A conferir (fora do cálculo de arbitragem)")
+    assert "duvida" not in before and "barata" not in before and "certa" in before and "cara" in before
+    rows = [line.split(" | ") for line in after.splitlines() if "https://liga/" in line]
+    assert len(rows) == 2 and all((r[1], r[2], r[5]) == ("—", "—", "—") for r in rows)       # margem, ROI e diferenca
+
+
+def test_a_conferir_tem_aba_propria_na_planilha(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    write_xlsx(_conferir_e_certas(), tmp_path / "r.xlsx")
+    book = openpyxl.load_workbook(tmp_path / "r.xlsx")
+    links = {ws.title: [row[7].value[13:] for row in ws.iter_rows(min_row=2)] for ws in book}
+    assert links == {"Deals": ["certa", "cara"], "A conferir": ["duvida", "barata"]}
+    assert {row[5].value for row in book["A conferir"].iter_rows(min_row=2)} == {None}

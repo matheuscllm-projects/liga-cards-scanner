@@ -16,7 +16,7 @@ Formato esperado do CSV (header obrigatorio):
     card_name,set_name,price_brl,url[,condition,seller,card_number,finish,note]
 
 `condition`, `seller`, `card_number`, `finish` e `note` opcionais (`note` = ressalva
-da coleta: a linha sai em "validar manualmente"). Linhas em branco e
+da coleta: a linha sai em "A conferir"). Linhas em branco e
 linhas iniciadas por ``#`` sao ignoradas. Precos invalidos sao puladas
 com aviso no logger, sem matar o pipeline.
 

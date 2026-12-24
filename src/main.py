@@ -93,7 +93,7 @@ def _run_notes(offers, liga_source: str, tcg_source: str, rate: float) -> list[s
         if failed_queries:
             notes.append(f"{len(failed_queries)} consulta(s) de preço ao TCGplayer "
                          "falharam (rede/limite): essas cartas estão sem o preço "
-                         "próprio; confira se aparecerem em \"validar\" ou \"sem "
+                         "próprio; confira se aparecerem em \"A conferir\" ou \"sem "
                          "preço de referência\".")
     fx = exchange_rate_warning(rate)
     return notes + ([fx] if fx else [])

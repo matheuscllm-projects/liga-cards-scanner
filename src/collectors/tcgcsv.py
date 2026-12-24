@@ -8,9 +8,9 @@ Reverse Holofoil, 1st Edition...). Umas poucas consultas cobrem o set inteiro.
 Regras (nunca inflar a referencia):
 - A carta e identificada por colecao + numero + nome.
 - O acabamento vem do rotulo "Extra" do vendedor da Liga. Sem rotulo = versao
-  comum. Rotulo que nao da p/ entender = a versao MAIS BARATA, em "validar".
+  comum. Rotulo que nao da p/ entender = a versao MAIS BARATA, em "A conferir".
 - Se a versao escolhida vale mais que a mais barata da mesma carta, a linha vai
-  p/ "validar": o ganho depende de o rotulo da Liga estar certo.
+  p/ "A conferir": o ganho depende de o rotulo da Liga estar certo.
 - So preco de mercado (vendas). Sem ele, sem referencia (n/d).
 """
 from __future__ import annotations

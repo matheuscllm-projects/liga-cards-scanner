@@ -252,7 +252,7 @@ def test_da_pagina_ate_a_tabela(chrome, monkeypatch, tmp_path, capsys):
     items = main_module.run()
     text = capsys.readouterr().out
     # a comum tem margem, mas custa menos que o piso de R$50
-    assert {c.finish: c.status for c in items} == {"Master Ball": "approved", "": "rejected"}
+    assert {c.finish: c.status for c in items} == {"Master Ball": "review", "": "rejected"}
     assert "Umbreon 1 [Master Ball]" in text and "confira o acabamento" in text
     assert "## 🟢 Aprovados (match exato)\n\n> Nenhum" in text      # vai p/ validar
     assert "tabela diária de 22/12/2026" in text

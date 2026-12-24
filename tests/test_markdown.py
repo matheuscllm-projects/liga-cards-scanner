@@ -2,7 +2,7 @@
 
 Garante o contrato de entrega do operador — formato padrao da frota
 (espelho do myp_summary.py, 2026-07-02): 3 buckets (aprovados exatos /
-fuzzy "validar manualmente" / reprovados), colunas do bucket limpo do MYP,
+reprovados / a conferir), colunas do bucket limpo do MYP,
 links `[oferta](url) · [TCG](url)`, Carta = nome + numero (sem `#`),
 moedas/percentual formatados, e TODOS os deals.
 """
@@ -110,15 +110,15 @@ class TestBuildMarkdown:
         assert "## 🟢 Aprovados (match exato)" in md
         assert "**95.0%**" in md
 
-    def test_fuzzy_approved_goes_to_validar_bucket_with_score(self):
-        md = build_markdown([_comp(match_score=0.91)], 5.20)
-        assert "validar manualmente" in md
+    def test_review_goes_to_its_own_list_with_score_and_no_profit(self):
+        md = build_markdown([_comp(match_score=0.91, status="review", margin_percent=None)], 5.20)
+        assert "## ⚠️ A conferir" in md
         assert "0.91" in md
-        assert "**95.0%**" not in md     # negrito so no bucket limpo
+        assert "95.0%" not in md and "R$760,00" not in md
 
     def test_exact_match_has_no_review_flag(self):
         md = build_markdown([_comp(match_score=1.0)], 5.20)
-        assert "validar manualmente" not in md
+        assert "A conferir" not in md
 
     def test_match_bucket_header_has_match_column(self):
         md = build_markdown(
@@ -137,7 +137,7 @@ class TestBuildMarkdown:
     def test_shows_all_deals_across_buckets(self):
         items = [
             _comp(card_name="A", status="approved"),
-            _comp(card_name="B", status="approved", match_score=0.91),
+            _comp(card_name="B", status="review", match_score=0.91, margin_percent=None),
             _comp(card_name="C", status="rejected", margin_percent=5.0),
         ]
         md = build_markdown(items, 5.20)

@@ -42,10 +42,10 @@ NAME_WEIGHT = 0.7
 SET_WEIGHT = 0.3
 # Score do match por nome quando AMBOS os lados tem numero e eles divergem:
 # a ref e de OUTRA versao do mesmo nome (regular vs SIR) — margem pode estar
-# inflada/deflacionada. < 1.0 manda a linha pro bucket "validar manualmente".
+# inflada/deflacionada. < 1.0 manda a linha pro bucket "A conferir".
 CROSS_NUMBER_SCORE = 0.8
 # Mesmo set e mesmo numero, nome escrito diferente: e a mesma carta, mas o nome
-# pede conferencia — bucket "validar manualmente".
+# pede conferencia — bucket "A conferir".
 SET_NUMBER_SCORE = 0.9
 
 
@@ -69,7 +69,7 @@ class Comparison:
     price_liga_brl: float
     price_tcg_usd: float
     price_tcg_brl: float
-    margin_percent: float
+    margin_percent: float | None  # None = a conferir: fora do calculo de arbitragem
     exchange_rate: float
     liga_url: str
     tcg_url: str
@@ -142,7 +142,7 @@ def _find_best_fuzzy(
     best_score = 0.0
     for cand_key, ref in refs:
         # Nome parecido + numero diferente = OUTRA carta ("Charizard 4" x
-        # "Charizard ex 125"): nao serve de referencia nem p/ "validar".
+        # "Charizard ex 125"): nao serve de referencia nem p/ "A conferir".
         ref_number = normalize_card_number(ref.card_number)
         if offer_number and ref_number and offer_number != ref_number:
             continue
@@ -294,7 +294,7 @@ def match_cards(
             if note:
                 score = min(score, SET_NUMBER_SCORE)
         version_score = score
-        if offer.note:   # ressalva da coleta: margem igual, mas a linha pede conferencia
+        if offer.note:   # ressalva da coleta: a linha pede conferencia
             score = min(score, SET_NUMBER_SCORE)
             note = "; ".join(filter(None, [note, offer.note]))
 
@@ -306,6 +306,8 @@ def match_cards(
             comparisons.discards["sem_referencia_valida"] += 1
             comparisons.unpriced.append(offer)
             continue
+        # na duvida, a oferta sai do calculo de arbitragem: sem margem, ROI nem aprovacao (dono, 24/12/2026)
+        review = score < 1
         approved = is_approved(offer.price_brl, margin, min_price, min_margin)
         comparisons.append(
             Comparison(
@@ -314,12 +316,12 @@ def match_cards(
                 price_liga_brl=offer.price_brl,
                 price_tcg_usd=ref.price_usd,
                 price_tcg_brl=price_tcg_brl,
-                margin_percent=round(margin, 2),
-                roi_percent=round(calculate_roi(offer.price_brl, price_tcg_brl), 2),
+                margin_percent=None if review else round(margin, 2),
+                roi_percent=None if review else round(calculate_roi(offer.price_brl, price_tcg_brl), 2),
                 exchange_rate=exchange_rate,
                 liga_url=offer.url,
                 tcg_url=ref.url,
-                status="approved" if approved else "rejected",
+                status="review" if review else "approved" if approved else "rejected",
                 match_score=round(score, 3),
                 # Numero da carta: prefere o da oferta Liga; cai pro da ref TCG.
                 card_number=offer_number or getattr(ref, "card_number", ""),
@@ -333,8 +335,9 @@ def match_cards(
             unproven.add(id(comparisons[-1]))
 
     _drop_repeated(comparisons, unproven)
-    # ordena pela margem bruta (nao a arredondada)
+    # ordena pela margem bruta (nao a arredondada); a conferir vai no fim, na ordem da coleta
     comparisons.sort(
-        key=lambda c: calculate_margin(c.price_liga_brl, c.price_tcg_brl),
+        key=lambda c: (c.status != "review",
+                       0 if c.status == "review" else calculate_margin(c.price_liga_brl, c.price_tcg_brl)),
         reverse=True)
     return comparisons

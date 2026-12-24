@@ -952,7 +952,7 @@ class ScanState:
         return out
 
 
-# Acompanha a oferta ate a tabela e a manda p/ "validar manualmente".
+# Acompanha a oferta ate a tabela e a manda p/ "A conferir".
 UNFILTERED_NOTE = "carta lida sem o filtro de Inglês; pode haver oferta mais barata"
 
 

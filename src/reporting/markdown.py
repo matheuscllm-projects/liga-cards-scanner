@@ -6,13 +6,13 @@ cross-scanner do operador, 2026-06-06). Esta tabela e a fonte unica de
 verdade da entrega: ela NUNCA deve ser montada a mao.
 
 Formato canonico da frota (2026-07-02): espelho do bucket limpo do
-`myp_summary.py` (repo myp-arbitrage-scanner), em 3 buckets:
+`myp_summary.py` (repo myp-arbitrage-scanner), em 3 listas:
 
 - 🟢 Aprovados (match exato)
-- ⚠️ Aprovados com match fuzzy — "validar manualmente" (caveat na SECAO,
-  padrao MYP; coluna extra `Match` com o score)
 - ❌ Reprovados (margem < minima ou preco < piso) — mantem o invariante da
   frota de mostrar TODAS as linhas, nao amostra curada
+- ⚠️ A conferir (match < 1.00) — fora do calculo de arbitragem: sem margem,
+  ROI, diferenca, ranking nem total (dono, 24/12/2026); coluna `Match` com o motivo
 
 Colunas (identicas ao MYP, adaptadas a Liga):
 
@@ -39,9 +39,6 @@ from urllib.parse import quote
 
 if TYPE_CHECKING:  # evita import circular em runtime
     from src.matching.card_matcher import Comparison
-
-# Abaixo disto, o match e fuzzy o suficiente p/ pedir conferencia manual.
-SUSPECT_MATCH_SCORE = 1.0
 
 _HEADER = (
     "| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | "
@@ -145,7 +142,7 @@ def _row(idx: int, c: "Comparison", *, bold_margin: bool,
         fmt_pct(c.roi_percent),
         fmt_brl(c.price_liga_brl),
         reference_price(fmt_usd(c.price_tcg_usd), c.tcg_url),
-        fmt_brl(c.price_tcg_brl - c.price_liga_brl),
+        fmt_brl(None if c.margin_percent is None else c.price_tcg_brl - c.price_liga_brl),
         _escape(_with_finish(carta_label(c.card_name, c.card_number), c)),
         _escape(c.set_name),
         "—",   # Raridade: a Liga nao expoe
@@ -174,16 +171,16 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
     from src.pricing.margin import MIN_MARGIN_PERCENT, MIN_PRICE_BRL
 
     approved = [c for c in items if c.status == "approved"]
-    clean = [c for c in approved if c.match_score >= SUSPECT_MATCH_SCORE]
-    fuzzy = [c for c in approved if c.match_score < SUSPECT_MATCH_SCORE]
-    rejected = [c for c in items if c.status != "approved"]
+    rejected = [c for c in items if c.status == "rejected"]
+    review = [c for c in items if c.status == "review"]
 
     lines: list[str] = []
     lines.append(
-        f"**Liga Pokémon — {len(items)} ofertas comparadas, "
+        f"**Liga Pokémon — {len(approved) + len(rejected)} ofertas comparadas, "
         f"{len(approved)} aprovadas** "
         f"(margem sobre a venda ≥ {MIN_MARGIN_PERCENT:.0f}% e piso R${MIN_PRICE_BRL:.0f} — "
         f"piso vale SÓ para cartas; câmbio USD→BRL {rate:.4f})"
+        + (f" · {len(review)} a conferir, fora do cálculo" if review else "")
     )
     d = getattr(items, "discards", None) or {}
     if any(d.values()):
@@ -210,21 +207,10 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
 
     lines.append("## 🟢 Aprovados (match exato)")
     lines.append("")
-    if clean:
-        lines.extend(_bucket(clean, bold_margin=True, with_match=False))
+    if approved:
+        lines.extend(_bucket(approved, bold_margin=True, with_match=False))
     else:
         lines.append("> Nenhum deal limpo nesta run.")
-
-    if fuzzy:
-        lines.append("")
-        lines.append("## ⚠️ Aprovados com match fuzzy (validar manualmente)")
-        lines.append("")
-        lines.append(
-            "> Match score < 1.00 — conferir a versão exata da carta no "
-            "link TCG antes de decidir."
-        )
-        lines.append("")
-        lines.extend(_bucket(fuzzy, bold_margin=False, with_match=True))
 
     if rejected:
         lines.append("")
@@ -234,6 +220,17 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
         )
         lines.append("")
         lines.extend(_bucket(rejected, bold_margin=False, with_match=True))
+
+    if review:
+        lines.append("")
+        lines.append("## ⚠️ A conferir (fora do cálculo de arbitragem)")
+        lines.append("")
+        lines.append(
+            "> Match score < 1.00 — a versão, a edição ou a leitura é incerta: sem margem "
+            "nem lucro. Confira nos dois links; o motivo está na coluna Match."
+        )
+        lines.append("")
+        lines.extend(_bucket(review, bold_margin=False, with_match=True))
 
     return "\n".join(lines + _unpriced_section(unpriced))
 

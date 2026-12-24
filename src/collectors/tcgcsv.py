@@ -334,7 +334,7 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
     if not subs:
         return "", None, ""
     if not fits:
-        fits = set(subs)
+        fits = {s for s in subs if ("1st" in s.lower()) == first} or set(subs)
         # acabamento unico: aqui so a 1a edicao (cara) e ressalva; rotulo que nao
         # combina com o acabamento achado e avisado em resolve_card
         if len(subs) != 1 or first or "1st" in next(iter(subs)).lower():

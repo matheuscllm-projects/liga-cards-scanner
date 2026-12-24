@@ -496,3 +496,9 @@ def test_non_foil_so_vale_acabamento_nao_holografico(finish, product):
     named = got({"Normal": 90.0, "Holofoil": 50.0}, f"Umbreon ({finish})", "")          # dito no nome vale igual
     assert named.ref.price_usd == 90.0 and got({"Holofoil": 50.0}, f"Umbreon ({finish})", "").score < 1
     assert not tcgcsv._finish_matches({"nonholo"}, "Holofoil", True) and tcgcsv._finish_matches({"nonholo"}, "Normal", False)
+
+
+@pytest.mark.parametrize("finish, price", [("1st Edition Non-Foil", 300.0), ("Non-Foil", 20.0)])
+def test_sem_o_acabamento_na_tabela_a_tiragem_dita_ainda_vale(finish, price):
+    got = _one(_umbreon(finish), _table(("Umbreon", {"1st Edition Holofoil": 300.0, "Unlimited Holofoil": 20.0})))
+    assert got.ref.price_usd == price and got.score < 1

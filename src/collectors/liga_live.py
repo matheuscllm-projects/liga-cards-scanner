@@ -72,7 +72,7 @@ from pathlib import Path
 
 from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
 from src.collectors.set_catalog import BY_CODE, CATALOG, find_by_name
-from src.collectors.tcgcsv import finish_words, version_label
+from src.collectors.tcgcsv import finish_words, is_alternate_label, version_label
 from src.matching.normalization import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -507,25 +507,27 @@ def en_rows_complete(first_html: str, html: str) -> bool:
     if any(o.is_en and not o.condition and not o.auction and not o.other_product
            for o in parse_seller_offers(html, {})):
         return False
-    before, now = Counter(o.seller for o in _en_nm(first_html)), Counter(o.seller for o in _en_nm(html))
+    # por loja e tambem por acabamento: a Master Ball da loja pode sumir e a comum dela ficar
+    before, now = (Counter(k for o in _en_nm(page) for k in ([o.seller, (o.seller, o.finish)] if o.finish else [o.seller]))
+                   for page in (first_html, html))
     if before - now:
         return False
     # nova = nem o id nem a loja com o mesmo acabamento, em ingles ou sem idioma lido, estavam la
     old = _rows(first_html)
     ids = {i for i, _, _ in old}
     sellers = {(o.seller, o.finish) for _, o, _ in old if o.seller and (o.is_en or not o.languages)}
-    return bool(now) or any(proof and i not in ids and (o.seller, o.finish) not in sellers
+    return bool(now) or any(proof and i and i not in ids and (o.seller, o.finish) not in sellers
                             for i, o, proof in _rows(html))
 
 
 def _rows(html: str) -> list[tuple[str, SellerOffer, bool]]:
-    """(id, oferta, serve de prova de que o filtro trouxe ofertas?) de cada linha. Serve a
+    """(id ou "", oferta, serve de prova de que o filtro trouxe ofertas?) de cada linha. Serve a
     visivel, so em ingles, com a condicao lida, que nao seja leilao nem outro produto."""
     out = []
-    for store in _soup(html).select("div.store[id]"):
+    for store in _soup(html).select("div.store"):
         shown = "display:none" not in (store.get("style") or "").replace(" ", "").lower()
         o = parse_seller_offers(str(store), {})[0]
-        out.append((str(store["id"]), o, shown and o.is_en and bool(o.condition)
+        out.append((str(store.get("id") or ""), o, shown and o.is_en and bool(o.condition)
                     and not o.auction and not o.other_product))
     return out
 
@@ -808,9 +810,6 @@ class ScanState:
                 if age.total_seconds() / 3600 > MAX_OFFER_AGE_HOURS:
                     del set_entry["cards"][url]
                     stale += 1
-                    continue
-                entry["kept"] = [o for o in entry.get("kept", []) if (datetime.now() - datetime.fromisoformat(
-                    o["ts"])).total_seconds() / 3600 <= MAX_OFFER_AGE_HOURS]
         return stale
 
     @classmethod
@@ -833,7 +832,9 @@ class ScanState:
         return entry is not None and entry["status"] not in self.RETRY_STATUSES
 
     def mark(self, ed_code: str, url: str, status: str,
-             offer: LigaOffer | list[LigaOffer] | None = None, unreadable: int = 0):
+             offer: LigaOffer | list[LigaOffer] | None = None, unreadable: int = 0,
+             seen: list[str] | None = None):
+        """``seen``: rotulos EN+NM da pagina, antes do piso (sem ele, os das ofertas gravadas)."""
         old = self.cards(ed_code).get(url)
         before = (old.get("offers") or ([old["offer"]] if old.get("offer") else [])) if old else []
         if not offer and before and (status in self.RETRY_STATUSES or (
@@ -853,16 +854,18 @@ class ScanState:
             entry["offers"] = [asdict(o) for o in
                                (offer if isinstance(offer, list) else [offer])]
             if old and old["status"] in self.RETRY_STATUSES:
-                # a versao que faltou continua, com a data dela: mesmo a leitura dada como
-                # inteira pode ter parado antes de todas as linhas carregarem
-                def version(o: dict) -> frozenset[str]:
-                    name, finish = o["card_name"], o.get("finish", "")
-                    foil = finish_words(f"{name} {finish}") & {"foil", "holo"}
-                    return version_label(name, finish) or frozenset({"foil"} if foil else ())
-                seen = {version(o) for o in entry["offers"]}
-                kept = [{**o, "ts": old["ts"]} for o in before] + old.get("kept", [])
-                if missing := [o for o in kept if version(o) not in seen]:
-                    entry["kept"] = missing
+                # so valem as ofertas de agora; a versao que faltou vira aviso, sem preco: mesmo a
+                # leitura dada como inteira pode ter parado antes de todas as linhas carregarem
+                name = entry["offers"][0]["card_name"]
+
+                def version(finish: str) -> frozenset[str]:
+                    plain = not is_alternate_label(f"{name} {finish}")
+                    foil = plain and finish_words(f"{name} {finish}") & {"foil", "holo"}
+                    return version_label(name, finish) | ({"foil"} if foil else set())
+                now = {version(f) for f in (seen if seen is not None else [o["finish"] for o in entry["offers"]])}
+                earlier = [o.get("finish", "") for o in before] + old.get("gone", [])
+                if gone := [f for f in dict.fromkeys(earlier) if version(f) not in now]:
+                    entry["gone"] = gone
         self.cards(ed_code)[url] = entry
         self.save()
 
@@ -897,6 +900,7 @@ class ScanState:
         read_at: list[str] = []
         maybe_cheaper: list[str] = []
         unfiltered: list[str] = []
+        gone: list[str] = []
         unread: dict[str, int] = {}
         for code, set_entry in self.data["sets"].items():
             if ed_codes is not None and code not in ed_codes:
@@ -912,10 +916,8 @@ class ScanState:
                         note = f"{note}; {_missed_note(entry['ts'])}"
                     out.extend(LigaOffer(**{**x, "note": note}) for x in found)
                     read_at.append(entry["ts"])
-                    for x in entry.get("kept", []):   # versao que a ultima leitura nao trouxe
-                        out.append(LigaOffer(**{**{k: v for k, v in x.items() if k != "ts"}, "note": _missed_note(x["ts"])}))
-                        read_at.append(x["ts"])
                     card = f"{o['card_name']} {o.get('card_number', '')}".strip()
+                    gone += [f"{finish or 'sem rótulo'} de {card}" for finish in entry.get("gone", [])]
                     if entry.get("unreadable"):
                         maybe_cheaper.append(card)
                 if found and entry["status"] == "filtro_en_ausente":
@@ -934,6 +936,11 @@ class ScanState:
                 f"oferta mais barata que a mostrada: {', '.join(unfiltered[:10])}"
                 + (f" e mais {more}" if more > 0 else "")
                 + ". Rode de novo com --resume para reler só elas.")
+        if gone:
+            more = len(gone) - 10
+            out.notes.append(
+                f"{len(gone)} versão(ões) da leitura anterior não apareceram na última e ficaram fora da "
+                f"tabela; confira no site: {', '.join(gone[:10])}" + (f" e mais {more}." if more > 0 else "."))
         if maybe_cheaper:
             shown = ", ".join(maybe_cheaper[:10])
             more = len(maybe_cheaper) - 10
@@ -1198,6 +1205,7 @@ def collect_live(
 
                 offer: list[LigaOffer] = []
                 undecoded: list[SellerOffer] = []
+                seen: list[str] = []
                 status = "falha"
                 err_hits = 0   # falhas genericas (2 tentativas)
                 cf_hits = 0    # bloqueios de CF (CF_CARD_RETRIES c/ cooldown)
@@ -1247,6 +1255,8 @@ def collect_live(
                             )
                         seller_offers = parse_seller_offers(card_html, class_map)
                         best = pick_buy_offer(seller_offers)
+                        seen = [o.finish for o in seller_offers
+                                if o.is_en and o.is_nm and not o.auction and not o.other_product]
                         undecoded = [
                             o for o in seller_offers
                             if o.is_en and o.is_nm and o.price_brl is None
@@ -1338,7 +1348,7 @@ def collect_live(
                 else:
                     consecutive_cf = 0
                 state.mark(ed_code, card.url, status, offer,
-                           unreadable=len(undecoded) if offer else 0)
+                           unreadable=len(undecoded) if offer else 0, seen=seen)
                 if delay_between_cards_s:
                     time.sleep(delay_between_cards_s)
 

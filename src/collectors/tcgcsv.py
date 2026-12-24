@@ -317,7 +317,9 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
     """(acabamento, preco, ressalva) do produto p/ o rotulo da oferta."""
     subs = product.prices
     first = "1st" in words
-    if "reverse" in words:
+    if "nonholo" in words:
+        fits = {s for s in subs if _finish_matches(words, s, versioned)}
+    elif "reverse" in words:
         fits = {s for s in subs if "reverse" in s.lower()}
     elif words & {"foil", "holo"}:
         fits = {s for s in subs if "holofoil" in s.lower() or "1st" in s.lower()}
@@ -349,6 +351,8 @@ def _finish_matches(words: set[str], finish: str, versioned: bool) -> bool:
     especial (Master Ball...) sem "Foil" nem "Reverse" no rotulo, vale qualquer um; se houver mais
     de um e o preco for o da Reverse, resolve_card pede conferencia."""
     is_reverse = "reverse" in finish.lower()
+    if "nonholo" in words:                      # "Non-Foil": nem a versao "(Non-Holo)" vale o preco de Holofoil
+        return "holo" not in finish.lower() and not is_reverse
     if "reverse" in words:
         return is_reverse
     if words & {"foil", "holo"}:
@@ -362,7 +366,7 @@ def _offer_label(offer: LigaOffer) -> tuple[set[str], str, str]:
     base, quals = split_name(offer.card_name)
     named = " ".join(quals)
     words, in_name = finish_words(offer.finish), finish_words(named)
-    alternate = is_alternate_label(named)
+    alternate = is_alternate_label(named) or "nonholo" in in_name
     if not alternate and not in_name & _FINISH_WORDS:
         return words, offer.card_name, offer.finish
     words |= in_name if alternate else in_name & _FINISH_WORDS

@@ -245,41 +245,76 @@ def _offer(finish, price, name="Umbreon"):
 def _age(path, hours):
     data = json.loads(path.read_text(encoding="utf-8"))
     for entry in data["sets"]["PRE"]["cards"].values():
-        for row in [entry, *entry.get("kept", [])]:
-            row["ts"] = (datetime.fromisoformat(row["ts"]) - timedelta(hours=hours)).isoformat()
+        entry["ts"] = (datetime.fromisoformat(entry["ts"]) - timedelta(hours=hours)).isoformat()
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+GONE = "não apareceram na última"
+
+
+@pytest.mark.parametrize("status", ["filtro_en_ausente", "ok"])
 @pytest.mark.parametrize("finish, again", [("Master Ball", "Masterball"), ("Master Ball Foil", "Foil / Masterball")])
-def test_releitura_parcial_mantem_a_versao_que_faltou(tmp_path, finish, again):
+def test_versao_que_faltou_na_releitura_vira_aviso_sem_preco(tmp_path, finish, again, status):
     path = tmp_path / "s.json"
     liga_live.ScanState(path).mark("PRE", URL, "filtro_en_ausente", [_offer("", 10.0), _offer(finish, 200.0)])
-    _age(path, 3)
-    first = json.loads(path.read_text(encoding="utf-8"))["sets"]["PRE"]["cards"][URL]["ts"]
     st = liga_live.ScanState(path, resume=True)
     st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 12.0)])
-    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 11.0)])                     # e mais uma, tambem parcial
+    st.mark("PRE", URL, status, [_offer("", 11.0)])                                    # o aviso segue nas releituras
     got = liga_live.ScanState(path, resume=True).offers()
-    assert sorted((o.finish, o.price_brl) for o in got) == [("", 11.0), (finish, 200.0)] and all(o.note for o in got)
-    kept = next(o for o in got if o.finish)
-    assert first[:10] in kept.note and "não apareceu na última leitura" in kept.note and got.oldest_price_at == first and not st.is_done("PRE", URL)
-    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 11.0), _offer(again, 90.0)])  # voltou, com outra grafia
-    assert sorted(o.price_brl for o in st.offers()) == [11.0, 90.0]
-    st.mark("PRE", URL, "ok", [_offer("", 11.0)])                                      # leitura inteira manda
-    got = {o.finish: o.note for o in st.offers()}                                      # dada como inteira: so a que faltou tem aviso
-    assert got.pop("") == "" and [("não apareceu na última leitura" in n) for n in got.values()] == [True]
-    assert st.is_done("PRE", URL)
+    assert [(o.finish, o.price_brl) for o in got] == [("", 11.0)] and "não apareceu" not in got[0].note
+    [note] = [n for n in got.notes if GONE in n]
+    assert f"{finish} de Umbreon 059" in note and "confira no site" in note and "200" not in note
+    back = liga_live.ScanState(tmp_path / "b.json")
+    back.mark("PRE", URL, "filtro_en_ausente", [_offer("", 10.0), _offer(finish, 200.0)])
+    back.mark("PRE", URL, "filtro_en_ausente", [_offer("", 12.0)])
+    back.mark("PRE", URL, "ok", [_offer("", 11.0), _offer(again, 90.0)])               # voltou, com outra grafia
+    assert sorted(o.price_brl for o in back.offers()) == [11.0, 90.0] and back.offers().notes == []
 
 
-def test_versao_guardada_velha_nao_volta(tmp_path):
-    path = tmp_path / "s.json"
-    st = liga_live.ScanState(path)
-    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 10.0), _offer("Master Ball", 200.0)])
-    _age(path, liga_live.MAX_OFFER_AGE_HOURS - 1)
-    st = liga_live.ScanState(path, resume=True)
-    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 12.0)])
-    _age(path, 2)
-    assert [o.finish for o in liga_live.ScanState(path, resume=True).offers()] == [""]
+def test_oferta_antiga_mais_barata_nao_derruba_a_atual(tmp_path):
+    """Foil de R$ 25 sumiu e a comum de R$ 100 apareceu: as duas caem na mesma referencia, e so a atual vale."""
+    st = liga_live.ScanState(tmp_path / "s.json")
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("Foil", 25.0)])
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 100.0)])
+    ref = TCGReference("Umbreon", "Prismatic Evolutions", 100.0, "https://t/1", card_number="059", variant="Holofoil")
+    assert [c.price_liga_brl for c in match_cards(st.offers(), [ref], 5.0)] == [100.0]
+
+
+def test_versao_que_caiu_abaixo_do_piso_nao_volta_com_o_preco_antigo(chrome, monkeypatch):  # noqa: F811
+    def rows(master):
+        return _row(1, price="10,00") + _row(2, price=master, extra='<div class="extras">Master Ball</div>')
+    monkeypatch.setattr(chrome, "apply_en_filter", lambda self: False)
+    chrome.pages = {"Umbreon": rows("200,00")}
+    assert sorted(o.price_brl for o in chrome.collect()) == [10.0, 200.0]
+    chrome.pages = {"Umbreon": rows("40,00")}
+    second = chrome.collect(resume=True)
+    assert [o.price_brl for o in second] == [10.0] and not any(GONE in n for n in second.notes)   # estava la, so barata demais
+
+
+@pytest.mark.parametrize("name, one, two, warns", [
+    ("Umbreon", "", "Foil", True), ("Umbreon", "", "Holo", True), ("Umbreon", "Reverse Foil", "Foil", True), ("Umbreon", "Foil", "Holo", False),
+    ("Umbreon", "Holofoil", "Foil", False), ("Umbreon", "Normal", "", False), ("Umbreon", "Master Ball", "Master Ball Foil", False),
+    ("Umbreon (059)", "Foil", "", True), ("Umbreon (Full Art)", "", "Foil", True)])
+def test_aviso_so_para_versao_diferente(tmp_path, name, one, two, warns):
+    st = liga_live.ScanState(tmp_path / "s.json")
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer(one, 50.0, name)])
+    st.mark("PRE", URL, "ok", [_offer(two, 60.0, name)])
+    assert [o.price_brl for o in st.offers()] == [60.0] and bool(st.offers().notes) is warns
+
+
+def test_loja_que_perdeu_a_master_ball_no_filtro_nao_conta_como_lida():
+    shop = '<a href="?view=mp/showcase&id=55"></a>'
+    master, plain = _row(7, extra=shop + '<div class="extras">Master Ball</div>'), _row(8, extra=shop)
+    assert not liga_live.en_rows_complete(master, plain) and liga_live.en_rows_complete(master, master + plain)
+    assert liga_live.en_rows_complete(plain, master)                                    # rotulo que so carregou depois
+
+
+def test_linha_sem_id_na_primeira_pagina_tambem_e_antiga():
+    shop = '<a href="?view=mp/showcase&id=55"></a>'
+    first = _row(7, cond="SP", extra=shop).replace(' id="mpline_1_7"', "")
+    assert "mpline" not in first
+    assert not liga_live.en_rows_complete(PT + first, PT + _row(7, cond="SP", extra=shop))
+    assert not liga_live.en_rows_complete(PT, PT + first)                               # linha sem id nao prova nada
 
 
 def test_sem_oferta_na_releitura_nao_apaga_a_que_foi_lida_em_parte(tmp_path):
@@ -298,18 +333,6 @@ def test_nota_diz_que_a_oferta_nao_apareceu_na_ultima_leitura(tmp_path, status, 
     st.mark("PRE", URL, "falha")                                 # a falha seguinte nao apaga o aviso
     [got] = liga_live.ScanState(path, resume=True).offers()
     assert got.note.startswith(liga_live.UNFILTERED_NOTE) and ("não apareceu na última leitura" in got.note) is missed
-
-
-@pytest.mark.parametrize("one, two, both", [
-    ("", "Foil", True), ("", "Holo", True), ("Reverse Foil", "Foil", True), ("Foil", "Holo", False), ("Holofoil", "Foil", False),
-    ("Normal", "", False), ("Master Ball", "Master Ball Foil", False)])
-@pytest.mark.parametrize("turn", [1, -1])
-def test_comum_e_foil_sao_versoes_guardadas_a_parte(tmp_path, one, two, both, turn):
-    one, two = (one, two)[::turn]
-    st = liga_live.ScanState(tmp_path / "s.json")
-    st.mark("PRE", URL, "filtro_en_ausente", [_offer(one, 60.0), _offer(two, 250.0)])
-    st.mark("PRE", URL, "filtro_en_ausente", [_offer(one, 60.0)])
-    assert sorted(o.price_brl for o in st.offers()) == ([60.0, 250.0] if both else [60.0])
 
 
 @pytest.mark.parametrize("finish, subs, price", [
@@ -459,3 +482,17 @@ def test_reverse_holografica_colada_e_reverse(finish):
 def test_foil_com_preco_da_reverse_nunca_sai_exato(finish, prices):
     got = _one(_umbreon(finish), _table(("Umbreon", prices)))
     assert "Reverse" in got.ref.variant and got.score < 1 and got.note
+
+
+@pytest.mark.parametrize("finish", ["Non-Foil", "Non-Holo", "Sem Foil"])
+@pytest.mark.parametrize("product", ["Umbreon (Non-Holo)", "Umbreon"])
+def test_non_foil_so_vale_acabamento_nao_holografico(finish, product):
+    def got(prices, name="Umbreon", label=finish):
+        return _one(_umbreon(label, name=name), _table((product, prices)))
+    both = got({"Normal": 90.0, "Holofoil": 50.0, "Reverse Holofoil": 5.0})
+    assert (both.ref.price_usd, both.ref.variant.split(" · ")[-1]) == (90.0, "Normal")
+    for only in ("Holofoil", "Reverse Holofoil", "1st Edition Holofoil", "Unlimited Holofoil"):
+        assert got({only: 50.0}).score < 1 and got({only: 50.0, "Normal": None}) is None, only       # sem preco: n/d
+    named = got({"Normal": 90.0, "Holofoil": 50.0}, f"Umbreon ({finish})", "")          # dito no nome vale igual
+    assert named.ref.price_usd == 90.0 and got({"Holofoil": 50.0}, f"Umbreon ({finish})", "").score < 1
+    assert not tcgcsv._finish_matches({"nonholo"}, "Holofoil", True) and tcgcsv._finish_matches({"nonholo"}, "Normal", False)

@@ -262,11 +262,13 @@ def test_releitura_parcial_mantem_a_versao_que_faltou(tmp_path, finish, again):
     got = liga_live.ScanState(path, resume=True).offers()
     assert sorted((o.finish, o.price_brl) for o in got) == [("", 11.0), (finish, 200.0)] and all(o.note for o in got)
     kept = next(o for o in got if o.finish)
-    assert first[:10] in kept.note and got.oldest_price_at == first and not st.is_done("PRE", URL)
+    assert first[:10] in kept.note and "não apareceu na última leitura" in kept.note and got.oldest_price_at == first and not st.is_done("PRE", URL)
     st.mark("PRE", URL, "filtro_en_ausente", [_offer("", 11.0), _offer(again, 90.0)])  # voltou, com outra grafia
     assert sorted(o.price_brl for o in st.offers()) == [11.0, 90.0]
     st.mark("PRE", URL, "ok", [_offer("", 11.0)])                                      # leitura inteira manda
-    assert [(o.finish, o.note) for o in st.offers()] == [("", "")]
+    got = {o.finish: o.note for o in st.offers()}                                      # dada como inteira: so a que faltou tem aviso
+    assert got.pop("") == "" and [("não apareceu na última leitura" in n) for n in got.values()] == [True]
+    assert st.is_done("PRE", URL)
 
 
 def test_versao_guardada_velha_nao_volta(tmp_path):
@@ -285,6 +287,45 @@ def test_sem_oferta_na_releitura_nao_apaga_a_que_foi_lida_em_parte(tmp_path):
     st.mark("PRE", URL, "filtro_en_ausente", [_offer("Master Ball", 200.0)])
     st.mark("PRE", URL, "sem_oferta_en_nm")
     assert [(o.price_brl, bool(o.note)) for o in st.offers()] == [(200.0, True)] and not st.is_done("PRE", URL)
+
+
+@pytest.mark.parametrize("status, missed", [("sem_oferta_en_nm", True), ("filtro_en_ausente", True), ("falha", False), ("cf_block", False)])
+def test_nota_diz_que_a_oferta_nao_apareceu_na_ultima_leitura(tmp_path, status, missed):
+    path = tmp_path / "s.json"
+    st = liga_live.ScanState(path)
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer("Master Ball", 200.0)])
+    st.mark("PRE", URL, status)
+    st.mark("PRE", URL, "falha")                                 # a falha seguinte nao apaga o aviso
+    [got] = liga_live.ScanState(path, resume=True).offers()
+    assert got.note.startswith(liga_live.UNFILTERED_NOTE) and ("não apareceu na última leitura" in got.note) is missed
+
+
+@pytest.mark.parametrize("one, two, both", [
+    ("", "Foil", True), ("", "Holo", True), ("Reverse Foil", "Foil", True), ("Foil", "Holo", False), ("Holofoil", "Foil", False),
+    ("Normal", "", False), ("Master Ball", "Master Ball Foil", False)])
+@pytest.mark.parametrize("turn", [1, -1])
+def test_comum_e_foil_sao_versoes_guardadas_a_parte(tmp_path, one, two, both, turn):
+    one, two = (one, two)[::turn]
+    st = liga_live.ScanState(tmp_path / "s.json")
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer(one, 60.0), _offer(two, 250.0)])
+    st.mark("PRE", URL, "filtro_en_ausente", [_offer(one, 60.0)])
+    assert sorted(o.price_brl for o in st.offers()) == ([60.0, 250.0] if both else [60.0])
+
+
+@pytest.mark.parametrize("finish, subs, price", [
+    ("1st Edition + Shadowless", {"Unlimited Holofoil": 20.0, "1st Edition Holofoil": 300.0}, 300.0),
+    ("Primeira Edição + Sombra", {"Unlimited": 20.0, "1st Edition": 300.0}, 300.0), ("1st Edition + Promo", {"Unlimited": 20.0, "1st Edition": 300.0}, 300.0),
+    ("Reverse Foil + Promo", {"Normal": 10.0, "Reverse Holofoil": 80.0}, 80.0), ("Promo + Foil", {"Normal": 1.0, "Holofoil": 50.0}, 50.0)])
+def test_palavra_desconhecida_nao_apaga_o_acabamento_dito(finish, subs, price):
+    got = _one(_umbreon(finish), _table(("Umbreon", subs)))
+    assert got.ref.price_usd == price and got.score < 1
+
+
+@pytest.mark.parametrize("finish", ["MasterballFoil", "MasterBallHolo", "MasterballHolofoil", "FoilMasterball", "BolaMestreFoil", "MasterballMirrorFoil"])
+def test_bola_colada_no_acabamento_e_reconhecida(finish):
+    got = _one(_umbreon(finish), _table(("Umbreon", {"Holofoil": 10.0}), ("Umbreon (Master Ball Pattern)", {"Holofoil": 80.0})))
+    assert got.ref.price_usd == 80.0 and got.score < 1
+    assert tcgcsv.finish_words("Non-Holo") == tcgcsv.finish_words("NonHolo") == {"nonholo"} and tcgcsv.finish_words("Holofoil") == {"holo"}
 
 
 SEPARATORS = ["-", " - ", "/", "+", " + ", "_", ",", ", ", ";", "|", "&", " & ", ":", ".", "–", "*", " "]
@@ -345,8 +386,6 @@ def test_outra_versao_especial_nunca_da_o_preco(offer, product, in_name):
     assert _one(given, _table((f"Umbreon ({product})", {"Holofoil": 80.0}))) is None
     got = _one(given, _table(("Umbreon", {"Holofoil": 10.0}), (f"Umbreon ({product})", {"Holofoil": 5.0})))
     assert got.ref.price_usd == 10.0 and got.score < 1
-    got = _one(given, _table(("Umbreon", {"Holofoil": 10.0, "Reverse Holofoil": 3.0}), (f"Umbreon ({product})", {"Holofoil": 5.0})))
-    assert got.ref.price_usd == 3.0 and got.score < 1      # "usei a versao mais barata": a mais barata mesmo
 
 
 @pytest.mark.parametrize("extra", ["1st Edition", "Reverse Holofoil", "First Edition", "Reverse"])
@@ -373,3 +412,12 @@ def test_linha_antiga_com_id_novo_nao_e_linha_nova():
     assert not liga_live.en_rows_complete(PT + row(7, 55), PT + row(99, 55))
     assert not liga_live.en_rows_complete(PT + row(7, 55, cond=""), PT + row(99, 55))
     assert liga_live.en_rows_complete(PT + row(7, 55), PT + row(99, 55) + row(100, 56))
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_linha_em_portugues_da_mesma_loja_nao_impede_a_prova(hidden):
+    shop = '<a href="?view=mp/showcase&id=55"></a>'
+    first = _row(7, "Português", extra=shop)
+    after = _row(7, "Português", extra=shop, hidden=hidden)
+    assert liga_live.en_rows_complete(first, after + _row(99, cond="SP", extra=shop))
+    assert not liga_live.en_rows_complete(first, after + _row(7, cond="SP", extra=shop))

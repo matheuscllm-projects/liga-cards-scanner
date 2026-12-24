@@ -72,7 +72,7 @@ from pathlib import Path
 
 from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
 from src.collectors.set_catalog import BY_CODE, CATALOG, find_by_name
-from src.collectors.tcgcsv import version_label
+from src.collectors.tcgcsv import finish_words, version_label
 from src.matching.normalization import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -510,9 +510,10 @@ def en_rows_complete(first_html: str, html: str) -> bool:
     before, now = Counter(o.seller for o in _en_nm(first_html)), Counter(o.seller for o in _en_nm(html))
     if before - now:
         return False
-    # nova = nem o id nem a loja com o mesmo acabamento estavam la, visiveis ou nao
+    # nova = nem o id nem a loja com o mesmo acabamento, em ingles ou sem idioma lido, estavam la
     old = _rows(first_html)
-    ids, sellers = {i for i, _, _ in old}, {(o.seller, o.finish) for _, o, _ in old if o.seller}
+    ids = {i for i, _, _ in old}
+    sellers = {(o.seller, o.finish) for _, o, _ in old if o.seller and (o.is_en or not o.languages)}
     return bool(now) or any(proof and i not in ids and (o.seller, o.finish) not in sellers
                             for i, o, proof in _rows(html))
 
@@ -841,6 +842,9 @@ class ScanState:
             # oferta: segue com a data e o aviso dela, e o proximo --resume tenta de novo
             logger.warning("%s: a releitura nao trouxe oferta (%s); mantida a anterior.",
                            url, self.RETRY_STATUSES.get(status, "nenhuma EN+NM na página"))
+            if status in ("sem_oferta_en_nm", "filtro_en_ausente"):   # leu a pagina, e a oferta nao estava la
+                old["missed"] = True
+                self.save()
             return
         entry: dict = {"status": status, "ts": datetime.now().isoformat()}
         if unreadable:   # ofertas EN+NM ilegiveis ao lado da escolhida
@@ -848,11 +852,15 @@ class ScanState:
         if offer:
             entry["offers"] = [asdict(o) for o in
                                (offer if isinstance(offer, list) else [offer])]
-            if status == "filtro_en_ausente":   # so em parte: a versao que faltou continua, com a data dela
+            if old and old["status"] in self.RETRY_STATUSES:
+                # a versao que faltou continua, com a data dela: mesmo a leitura dada como
+                # inteira pode ter parado antes de todas as linhas carregarem
                 def version(o: dict) -> frozenset[str]:
-                    return version_label(o["card_name"], o.get("finish", ""))
+                    name, finish = o["card_name"], o.get("finish", "")
+                    foil = finish_words(f"{name} {finish}") & {"foil", "holo"}
+                    return version_label(name, finish) or frozenset({"foil"} if foil else ())
                 seen = {version(o) for o in entry["offers"]}
-                kept = [{**o, "ts": old["ts"]} for o in before] + (old or {}).get("kept", [])
+                kept = [{**o, "ts": old["ts"]} for o in before] + old.get("kept", [])
                 if missing := [o for o in kept if version(o) not in seen]:
                     entry["kept"] = missing
         self.cards(ed_code)[url] = entry
@@ -900,12 +908,12 @@ class ScanState:
                     o = found[0]
                     # pelo status, e nao na coleta: vale p/ checkpoint antigo
                     note = UNFILTERED_NOTE if entry["status"] == "filtro_en_ausente" else ""
+                    if entry.get("missed"):
+                        note = f"{note}; {_missed_note(entry['ts'])}"
                     out.extend(LigaOffer(**{**x, "note": note}) for x in found)
                     read_at.append(entry["ts"])
-                    for x in entry.get("kept", []):   # versao que a ultima leitura, parcial, nao trouxe
-                        seen_at = x["ts"][:16].replace("T", " ")
-                        out.append(LigaOffer(**{**{k: v for k, v in x.items() if k != "ts"},
-                                                "note": f"{UNFILTERED_NOTE}; vista em {seen_at}, não na última leitura"}))
+                    for x in entry.get("kept", []):   # versao que a ultima leitura nao trouxe
+                        out.append(LigaOffer(**{**{k: v for k, v in x.items() if k != "ts"}, "note": _missed_note(x["ts"])}))
                         read_at.append(x["ts"])
                     card = f"{o['card_name']} {o.get('card_number', '')}".strip()
                     if entry.get("unreadable"):
@@ -939,6 +947,10 @@ class ScanState:
 
 # Acompanha a oferta ate a tabela e a manda p/ "validar manualmente".
 UNFILTERED_NOTE = "carta lida sem o filtro de Inglês; pode haver oferta mais barata"
+
+
+def _missed_note(ts: str) -> str:
+    return f"vista em {ts[:16].replace('T', ' ')}, não apareceu na última leitura; confira se ainda existe"
 
 
 class OfferList(list):

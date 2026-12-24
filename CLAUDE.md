@@ -586,8 +586,9 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
   Species"...) vai para "validar", exceto arte, número e nome; "Mirror" também, sem mudar a
   escolha do produto; carta sem EN+NM só é "sem oferta" se o filtro trouxe linha nova visível, só em
   inglês, com condição, sem leilão nem outro produto; senão conta como não lida. Linha que já
-  estava na página, com o mesmo id ou da mesma loja, não é nova. Releitura parcial mantém as
-  versões que faltaram (`kept` no checkpoint), com a data delas e aviso. Rótulo e qualificador
+  estava na página, com o mesmo id ou em inglês da mesma loja, não é nova. A releitura mantém as
+  versões que faltaram (`kept` no checkpoint), com a data delas e o aviso de que não apareceram
+  na última leitura; comum e "Foil" são guardadas à parte. Rótulo e qualificador
   têm uma separação de palavras só (`tcgcsv.label_words`), e `version_label` diz se duas ofertas
   são da mesma versão. Versão especial diferente não dá preço em nenhum dos sentidos.
   Regressões em `tests/test_precos_rodada_b.py` e `tests/test_precos_24_12.py`.

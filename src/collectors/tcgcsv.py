@@ -92,10 +92,11 @@ _SAME_CARD_WORDS = {"full", "alternate", "alt", "art", "secret", "rare", "shiny"
                     "ghetsis", "giovanni", "cyrus", "lysandre"}
 
 
-# Escritas juntas ou separadas: "Masterball", "Pre-Release", "ReverseFoil", "MirrorFoil", "Non-Holo".
+# Escritas juntas ou separadas: "Masterball", "Pre-Release", "MasterballFoil", "MirrorFoil", "Non-Holo".
 _GLUED = [(re.compile(rx), to) for rx, to in (
-    (r"mirror", " mirror "), (r"\b(\w{2,}?)(?:ball|bola)\b", r"\1 ball"), (r"\bpre ?(?:release|lancamento)\b", "prerelease"),
-    (r"\b(revers[eao])(foil|holo\w*)\b", r"\1 \2"), (r"\b(?:non|nao) ?holo(?:foil)?\b", "nonholo"))]
+    (r"mirror", " mirror "), (r"\bfoil(?=\w{3})", "foil "), (r"\b(?!(?:non|nao)?holo)(\w{3,}?)(holofoil|foil|holo)\b", r"\1 \2"),
+    (r"\bbolamestre\b", "bola mestre"), (r"\b(\w{2,}?)(?:ball|bola)\b", r"\1 ball"), (r"\bpre ?(?:release|lancamento)\b", "prerelease"),
+    (r"\b(?:non|nao) ?holo(?:foil)?\b", "nonholo"))]
 
 
 def label_words(text: str) -> list[str]:
@@ -447,7 +448,7 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
                          + " ".join(chosen[0].qualifiers))
     else:
         chosen = standard or plain
-    if len(chosen) == 1 and (versioned or not special):   # rotulo sem versao: sempre o acabamento mais barato
+    if len(chosen) == 1:
         product = chosen[0]
         finish, price, note = _pick_finish(product, words, versioned)
         if note:

@@ -214,7 +214,8 @@ barrado pelo Cloudflare). Pontos-chave:
   (`avgp-minprc`/`avgp-maxprc`); se o máximo < R$50 a página da carta nem
   é visitada.
 - **Infinite scroll** (listagem e vendedores): rola até a contagem de
-  elementos estabilizar por 3 rodadas.
+  elementos estabilizar por 3 rodadas. Se a lista de vendedores não estabiliza, a carta fica
+  `lista_incompleta`: a oferta sai em "A conferir" e o `--resume` lê a carta de novo.
 - **Recycle**: o Chrome é fechado/reaberto a cada ~40 páginas de carta
   (sessões longas degradam — lição do protótipo).
 - **Checkpoint**: progresso em `data/liga_live_state.json`; `--resume`
@@ -359,12 +360,17 @@ src/reporting/
   com o motivo ao lado. O verde nunca depende só do rótulo.
   Também vai para "A conferir" quando o rótulo não combina com o preço achado ou outra
   versão ou acabamento possível está sem preço no dia.
+- **Rótulo que não diz a versão** ("Pattern", "Padrão", "Edition" ou "Card" sozinhos, "Sombra" sem "Sem",
+  "Mirror") ou que se contradiz ("Non-Foil Foil", "Normal Foil"): "A conferir", na tabela do dia e na
+  reserva. Só "Sem Sombra" inteiro é Shadowless. Termo novo no código exige dizer o que ele significa em
+  `tests/test_varredura_versoes.py` (`LIGA_VARREDURA=completa` cruza todos os pares com todas as tabelas).
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
   Master Ball, carimbada etc. Nem uma versão especial recebe o preço de outra
   ("Prerelease" x "Prerelease Staff").
 - **Fonte reserva:** a variante do pokemontcg.io também é conferida; se não é a que a
   oferta diz, a linha vai para "A conferir".
-- **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
+- **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha, e duas
+  aprovadas nunca usam a mesma referência;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
   sem preço e a entrega avisa.
@@ -635,6 +641,9 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
 - PRs #15 e #16 mergeados (histórico); `main` funcional, CI verde.
 
 Pendências vivas:
+
+- **"Reverse Foil" contra produto "(Reverse Holofoil)"** vai para "A conferir" só pela grafia: perde
+  oportunidade, não aprova errado (revisão de 24/12/2026, deixado para depois).
 
 - **Conferir ao vivo no PC (a nuvem não abre a Liga nem as tabelas de preço):**
   - códigos de coleção sem `seen_live` em `set_catalog.py` (são os códigos oficiais das

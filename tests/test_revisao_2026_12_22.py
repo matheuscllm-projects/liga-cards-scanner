@@ -185,7 +185,7 @@ class _FakeChrome:
     def apply_en_filter(self):
         return self.en_filter
 
-    def _scroll_until_stable(self, sel): pass
+    def _scroll_until_stable(self, sel): return True
     def recycle(self): pass
     def close(self): pass
 

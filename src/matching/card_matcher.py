@@ -190,10 +190,12 @@ def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
     ``unproven``: id() das linhas cuja VERSAO e incerta (a ressalva da coleta nao
     conta): rotulos diferentes podem ser cartas diferentes e ficam todos. So "Foil"
     contra nada e o mesmo rotulo: "Mirror", "Pattern" ou a bola, no acabamento ou
-    entre parenteses no nome, fazem outra linha. "Masterball" = "Master Ball"."""
+    entre parenteses no nome, fazem outra linha. "Masterball" = "Master Ball". Versao provada
+    contra a tabela ou a reserva: a mesma referencia nunca da duas linhas."""
     def key_of(c: Comparison) -> tuple:
+        proven = c.price_source in ("tcgcsv", "pokemontcg") and id(c) not in unproven
         return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1,
-                version_label(c.card_name, c.finish),
+                None if proven else version_label(c.card_name, c.finish),
                 c.finish if id(c) in unproven else None)
 
     best: dict[tuple, Comparison] = {}
@@ -341,7 +343,7 @@ def match_cards(
                                else PARTIAL_READ if offer.note else PRICIER),
             )
         )
-        if version_score < 1:
+        if version_score < 1 and not pricier:   # so mais cara: a versao esta provada
             unproven.add(id(comparisons[-1]))
 
     _drop_repeated(comparisons, unproven)

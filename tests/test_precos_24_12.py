@@ -560,3 +560,83 @@ def test_o_resumo_conta_as_linhas_a_conferir_por_motivo():
     assert ("> Por motivo: versão mais cara que a mais barata da carta: 2 · carta, versão ou acabamento incerto: 1 · "
             "leitura da página incompleta: 1") in text
     assert "0.90 (versão mais cara que a mais barata da carta: preço da versão Y)" in text
+
+
+# ── 12. rodada 3 da revisao: na duvida, a conferir ───────────────────────
+def test_so_sem_sombra_inteiro_e_shadowless():
+    table = _table(("Umbreon", {"Holofoil": 20.0}), ("Umbreon (Shadowless)", {"Holofoil": 10.0}))
+    only = _table(("Umbreon (Shadowless)", {"Holofoil": 10.0}))
+    for said in ("Sem Sombra", "sem sombra", "Shadowless"):
+        got = _one(_umbreon(said), table)
+        assert (got.ref.price_usd, got.score) == (10.0, 1.0), said
+    for said in ("Sombra", "Com Sombra", "Shadow"):
+        for cards in (table, only):
+            got = _one(_umbreon(said), cards)
+            assert got is None or got.score < 1 and got.note, said
+        assert tcgcsv.reserve_note(_umbreon(said), "holofoil")
+
+
+@pytest.mark.parametrize("name, finish", [("Umbreon", "Pattern"), ("Umbreon", "Padrão"), ("Umbreon (Pattern)", ""),
+                                          ("Umbreon", "Pattern Foil"), ("Umbreon", "Edition"), ("Umbreon", "Non-Foil Foil")])
+def test_rotulo_que_nao_diz_a_versao_vai_a_conferir_nas_duas_fontes(name, finish):
+    ref = TCGReference("Umbreon", "Prismatic Evolutions", 100.0, "https://t/1", card_number="059",
+                       variant="holofoil", source="pokemontcg")
+    offers = [_umbreon(""), _umbreon(finish, name=name)]
+    products = _table(("Umbreon", {"Holofoil": 100.0}))
+    for rows in (match_cards(offers, [ref], 5.0),
+                 match_cards(offers, [], 5.0, resolved={i: _one(o, products) for i, o in enumerate(offers)})):
+        assert [c.status for c in rows] == ["approved", "review"] and rows[1].match_note
+
+
+def test_versao_vaga_na_tabela_nao_da_preco_certo_a_carta_comum():
+    got = _one(_umbreon(""), _table(("Umbreon (Pattern)", {"Holofoil": 50.0})))
+    assert got is None or got.score < 1
+
+
+@pytest.mark.parametrize("again, status", [(True, "ok"), (False, "lista_incompleta")])
+def test_lista_que_nao_estabilizou_vai_a_conferir_e_e_relida(chrome, monkeypatch, again, status):  # noqa: F811
+    monkeypatch.setattr(liga_live.time, "sleep", lambda s: None)
+    monkeypatch.setattr(chrome, "_scroll_until_stable", lambda self, sel: False)
+    chrome.pages = {"A": STORE.format("60,00")}
+    [first] = out = chrome.collect()
+    assert "não terminou de carregar" in first.note and any("incompleta" in n for n in out.notes)
+    ref = TCGReference("A", "Prismatic Evolutions", 100.0, "https://t/1", card_number=first.card_number)
+    [row] = match_cards([first], [ref], 5.0)
+    assert (row.status, row.margin_percent, row.review_reason) == ("review", None, "leitura da página incompleta")
+    monkeypatch.setattr(chrome, "_scroll_until_stable", lambda self, sel: again)
+    [second] = chrome.collect(resume=True)
+    assert chrome.visits == ["A"] and (second.note == "") is again
+    [card] = json.loads(chrome.state.read_text(encoding="utf-8"))["sets"]["PRE"]["cards"].values()
+    assert card["status"] == status
+
+
+def test_lista_cortada_sem_oferta_nao_vira_sem_oferta(chrome, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(liga_live.time, "sleep", lambda s: None)
+    monkeypatch.setattr(chrome, "_scroll_until_stable", lambda self, sel: False)
+    chrome.pages = {"A": PT}
+    _load_after_filter(monkeypatch, chrome, SP)
+    out = chrome.collect()
+    assert list(out) == [] and "NÃO foram lidas" in out.notes[0] and "não terminou" in out.notes[0]
+
+
+def test_staff_non_foil_acha_a_staff_e_o_acabamento():
+    got = _one(_umbreon("Staff Non-Foil"), _table(("Umbreon", {"Holofoil": 1.0}), ("Umbreon (Staff)", {"Normal": 30.0})))
+    assert (got.ref.price_usd, got.pricier) == (30.0, True) and got.score < 1
+    got = _one(_umbreon("Staff Non-Foil"), _table(("Umbreon", {"Holofoil": 1.0}), ("Umbreon (Staff)", {"Holofoil": 30.0})))
+    assert got.score < 1 and not got.pricier
+
+
+def test_masterball_e_master_ball_so_mais_caras_contam_uma_vez():
+    offers = [LigaOffer("Umbreon", "Prismatic Evolutions", p, "https://liga/u", card_number="059", finish=f)
+              for f, p in (("Masterball", 90.0), ("Master Ball", 95.0))]
+    table = _table(("Umbreon", {"Holofoil": 10.0}), ("Umbreon (Master Ball Pattern)", {"Holofoil": 80.0}))
+    rows = match_cards(offers, [], 5.0, resolved={i: _one(o, table) for i, o in enumerate(offers)})
+    assert [(c.price_liga_brl, c.status) for c in rows] == [(90.0, "review")]
+
+
+@pytest.mark.parametrize("name", ["Umbreon", "Ultra Ball", "Metal Energy"])
+def test_nome_da_carta_nao_esconde_a_versao_que_faltou(tmp_path, name):
+    state = liga_live.ScanState(tmp_path / "s.json")
+    state.mark("PRE", "u", "filtro_en_ausente", [_offer("Foil", 90.0, name)])
+    state.mark("PRE", "u", "ok", [_offer("", 70.0, name)])
+    assert any("não apareceram" in n and "Foil" in n for n in state.offers().notes)

@@ -73,7 +73,7 @@ _WORD_ALIASES = {"bola": "ball", "mestre": "master",
                  "primeira": "1st", "first": "1st", "1a": "1st", "reversa": "reverse",
                  "reverso": "reverse", "holofoil": "holo", "edition": "", "edicao": "",
                  "pattern": "", "padrao": "", "card": "", "carta": "", "de": "", "da": "",
-                 "sombra": "shadowless", "erro": "error", "misprint": "error",
+                 "erro": "error", "misprint": "error",
                  "extra": "", "normal": "", "holografica": "holo", "mirror": ""}
 
 
@@ -95,7 +95,7 @@ _SAME_CARD_WORDS = {"full", "alternate", "alt", "art", "secret", "rare", "shiny"
 # Escritas juntas ou separadas: "Masterball", "Pre-Release", "MasterballFoil", "MirrorFoil", "Non-Holo".
 _GLUED = [(re.compile(rx), to) for rx, to in (
     (r"mirror", " mirror "), (r"\bfoil(?=\w{3})", "foil "), (r"\b(?!(?:non|nao)?holo)(\w{3,}?)(holofoil|holografica|foil|holo)\b", r"\1 \2"),
-    (r"\bbolamestre\b", "bola mestre"), (r"\b(\w{2,}?)(?:ball|bola)\b", r"\1 ball"), (r"\bpre ?(?:release|lancamento)\b", "prerelease"),
+    (r"\bbolamestre\b", "bola mestre"), (r"\bsem sombra\b", "shadowless"), (r"\b(\w{2,}?)(?:ball|bola)\b", r"\1 ball"), (r"\bpre ?(?:release|lancamento)\b", "prerelease"),
     (r"\b(?:non|nao|sem) ?(?:holo(?:foil|grafica)?|foil)\b", "nonholo"))]
 
 
@@ -380,6 +380,20 @@ def _says_mirror(name: str, finish: str = "") -> bool:
     return "mirror" in label_words(" ".join([*split_name(name)[1], finish]))
 
 
+def _vague(name: str, finish: str) -> bool:
+    """O rotulo fala de versao sem dizer qual ("Pattern", "Edition", "Card" sem complemento) ou se
+    contradiz ("Non-Foil Foil", "Normal Foil", "Unlimited 1st Edition"): so pede conferencia."""
+    said = " ".join([*split_name(name)[1], finish])
+    raw, words = set(label_words(said)), finish_words(said)
+    named = words - _FINISH_WORDS - _SAME_CARD_WORDS - {"nonholo", "unlimited"}
+    empty = {w for w in raw if _WORD_ALIASES.get(w) == ""} - {"normal", "extra", "mirror"}
+    if words & {"1st", "unlimited"}:
+        empty -= {"edition", "edicao"}
+    shiny = words & {"foil", "holo", "reverse"}
+    return bool(empty and not named or shiny and ("nonholo" in words or "normal" in raw)
+                or {"1st", "unlimited"} <= words)
+
+
 def reserve_note(offer: LigaOffer, variant: str) -> str:
     """Ressalva da fonte reserva (pokemontcg.io), que da um preco so por carta: a
     variante dele ("reverseHolofoil") e a que a oferta diz? "" = e."""
@@ -388,6 +402,8 @@ def reserve_note(offer: LigaOffer, variant: str) -> str:
         return f"a oferta diz {offer.card_name}, e a fonte reserva não separa essa versão"
     if _says_mirror(offer.card_name, offer.finish):
         return "a oferta diz Mirror, e a fonte reserva não separa essa versão"
+    if _vague(offer.card_name, offer.finish):
+        return f"a oferta diz {said or offer.card_name}, e isso não diz qual é a versão"
     finish = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", variant)   # "1stEdition" -> "1st Edition"
     got = finish_words(finish) - {"unlimited"}
     if (words - _FINISH_WORDS - {"unlimited"} == got - _FINISH_WORDS
@@ -424,6 +440,8 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append(f"nome diferente no TCGplayer: {pool[0].base}")
     words, text, said = _offer_label(offer)
     special = words - _FINISH_WORDS
+    if len(special) > 1 and not any("nonholo" in p.version_words(text) for p in same):
+        special = special - {"nonholo"}   # "Staff Non-Foil": Staff acha o produto; Non-Foil, o acabamento
     # Oferta comum nunca vale o preco de Master Ball, carimbada etc.; nem uma versao
     # especial o preco de outra ("Prerelease" x "Prerelease Staff").
     plain = [p for p in same if not p.is_other_version(text, special)]
@@ -485,6 +503,10 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
     if _says_mirror(offer.card_name, offer.finish) and not _says_mirror(product.name, finish):
         notes.append("a oferta diz Mirror, e a versão na tabela não")
+    if _vague(offer.card_name, offer.finish):
+        notes.append(f"a oferta diz {said or offer.card_name}, e isso não diz qual é a versão")
+    if _vague(product.name, ""):
+        notes.append("a versão na tabela é " + " ".join(product.qualifiers) + ", e isso não diz qual é")
 
     run = (product.version_words(text) & {"1st", "reverse"}) - words
     if special and run:

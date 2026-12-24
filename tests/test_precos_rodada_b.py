@@ -399,7 +399,7 @@ def test_acabamento_dito_no_nome_escolhe_o_preco_certo():
 
 @pytest.mark.parametrize("finish, subs, price, score", [
     ("Foil + Master Ball", {"Holofoil": 50.0, "Reverse Holofoil": 20.0}, 50.0, 0.9),
-    ("Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 20.0, 1.0),
+    ("Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 20.0, 0.9),
     ("Foil + Master Ball", {"Reverse Holofoil": 20.0}, 20.0, 0.9),
     ("Reverse Foil + Master Ball", {"Holofoil": 20.0, "Reverse Holofoil": 50.0}, 50.0, 0.9),
     ("Master Ball", {"Holofoil": 50.0, "Reverse Holofoil": 20.0}, 20.0, 0.9),  # sem acabamento: pode ser a Holofoil
@@ -436,7 +436,7 @@ def test_reserva_com_outro_acabamento_pede_conferencia(finish, variant, name):
     ("Reverse Foil", "reverseHolofoil", "pokemontcg"),
     ("Unlimited", "unlimitedHolofoil", "pokemontcg"),
     ("1st Edition", "1stEditionNormal", "pokemontcg"),
-    ("Foil", "", "")])   # planilha do usuario nao informa variante
+    ("", "", "")])   # planilha do usuario nao informa variante: so a oferta sem rotulo e exata
 def test_reserva_com_o_mesmo_acabamento_continua_exata(finish, variant, source):
     row = _reserve(finish, variant, source)
     assert (row.match_score, row.match_note) == (1.0, "")

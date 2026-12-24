@@ -93,6 +93,7 @@ class PokemonTCGResult:
     price_usd: float
     url: str
     variant: str
+    variants: tuple[str, ...] = ()   # todos os acabamentos da carta, com ou sem preco
 
 
 def fetch_price(
@@ -162,6 +163,7 @@ def fetch_price(
         price_usd=chosen_price,
         url=(chosen.get("tcgplayer") or {}).get("url", ""),
         variant=chosen_variant,
+        variants=tuple((chosen.get("tcgplayer") or {}).get("prices") or {}),
     )
 
 

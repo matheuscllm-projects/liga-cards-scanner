@@ -120,6 +120,14 @@ def version_label(card_name: str, finish: str) -> frozenset[str]:
     return frozenset(words | (raw & {"mirror"}) | (set() if words else raw & {"pattern", "padrao"}))
 
 
+def finish_key(card_name: str, finish: str) -> frozenset[str]:
+    """version_label que separa a "Foil" da comum: "Masterball" = "Master Ball", e "Foil" nao e a sem rotulo.
+    So o que esta entre parenteses no nome conta: a carta "Ultra Ball" nao diz a estampa."""
+    said = " ".join([*split_name(card_name)[1], finish])
+    foil = not is_alternate_label(said) and finish_words(said) & {"foil", "holo"}
+    return version_label(card_name, finish) | ({"foil"} if foil else set())
+
+
 _ZEROS_RE = re.compile(r"(?<!\d)0+(?=\d)")
 
 
@@ -195,6 +203,7 @@ class Resolved:
     score: float = 1.0
     note: str = ""
     pricier: bool = False   # a unica ressalva e custar mais que outra versao da carta
+    many: str = ""          # motivo, quando a duvida e haver mais de um acabamento (FOIL_MANY, PLAIN_MANY)
 
 
 @dataclass
@@ -347,6 +356,29 @@ def _pick_finish(product: Product, words: set[str], versioned: bool
     return best, priced[best], note
 
 
+# Motivos proprios na lista a conferir, para medir cada um na amostra real (dono, 24/12/2026).
+FOIL_MANY = "Foil com mais de um acabamento possível"
+PLAIN_MANY = "sem rótulo, mais de um acabamento possível"
+
+
+def many_finishes(words: set[str], finishes, versioned: bool = False) -> tuple[str, str]:
+    """(ressalva, motivo) quando o rotulo serve a mais de um acabamento da carta, mesmo que valha o
+    mais barato. "Foil" pode ser a Reverse; sem rotulo, Reverse e 1a edicao ficam fora: viriam ditas."""
+    fits = [f for f in finishes if ("1st" in f.lower()) == ("1st" in words)]
+    if "nonholo" in words:
+        fits = [f for f in fits if not re.search("holo|reverse", f.lower())]
+    elif "reverse" in words:
+        fits = [f for f in fits if "reverse" in f.lower()]
+    elif words & {"foil", "holo"}:
+        fits = [f for f in fits if "holo" in f.lower()]
+    elif not versioned:
+        fits = [f for f in fits if "reverse" not in f.lower()]
+    if len(fits) < 2:
+        return "", ""
+    return ("mais de um acabamento possível: " + ", ".join(sorted(fits)),
+            PLAIN_MANY if not words else FOIL_MANY if words & {"foil", "holo"} else "")
+
+
 def _finish_matches(words: set[str], finish: str, versioned: bool) -> bool:
     """O acabamento do preco achado e o que o rotulo da oferta diz? Na versao
     especial (Master Ball...) sem "Foil" nem "Reverse" no rotulo, vale qualquer um; se houver mais
@@ -394,23 +426,27 @@ def _vague(name: str, finish: str) -> bool:
                 or {"1st", "unlimited"} <= words)
 
 
-def reserve_note(offer: LigaOffer, variant: str) -> str:
-    """Ressalva da fonte reserva (pokemontcg.io), que da um preco so por carta: a
-    variante dele ("reverseHolofoil") e a que a oferta diz? "" = e."""
+def reserve_note(offer: LigaOffer, variant: str, ref_name: str = "", where: str = "a fonte reserva",
+                 variants=()) -> tuple[str, str]:
+    """(ressalva, motivo) da fonte que da um preco so por carta (pokemontcg.io, planilha): a
+    variante dele ("reverseHolofoil") e a que a oferta diz, e a unica possivel entre ``variants``? "" = e. Referencia que
+    nao informa a versao nunca confirma versao; e se o nome dela diz uma, a duvida fica."""
     words, _, said = _offer_label(offer)
+    if odd_words(ref_name, normalize_card_number(offer.card_number)) or _vague(ref_name, ""):
+        return f"{where} traz {ref_name}, e não confirma qual é a versão", ""
     if odd_words(offer.card_name, normalize_card_number(offer.card_number)) - words:
-        return f"a oferta diz {offer.card_name}, e a fonte reserva não separa essa versão"
+        return f"a oferta diz {offer.card_name}, e {where} não separa essa versão", ""
     if _says_mirror(offer.card_name, offer.finish):
-        return "a oferta diz Mirror, e a fonte reserva não separa essa versão"
+        return f"a oferta diz Mirror, e {where} não separa essa versão", ""
     if _vague(offer.card_name, offer.finish):
-        return f"a oferta diz {said or offer.card_name}, e isso não diz qual é a versão"
-    finish = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", variant)   # "1stEdition" -> "1st Edition"
-    got = finish_words(finish) - {"unlimited"}
-    if (words - _FINISH_WORDS - {"unlimited"} == got - _FINISH_WORDS
+        return f"a oferta diz {said or offer.card_name}, e isso não diz qual é a versão", ""
+    finish, *others = (re.sub(r"(?<=[a-z])(?=[A-Z])", " ", v) for v in (variant, *variants))   # "1stEdition" -> "1st Edition"
+    got = finish_words(finish)
+    if (not ("unlimited" in words and "unlimited" not in got) and words - _FINISH_WORDS - {"unlimited"} == got - _FINISH_WORDS - {"unlimited"}
             and ("1st" in words) == ("1st" in got) and _finish_matches(words, finish, False)):
-        return ""
+        return many_finishes(words, others)
     return ((f"a oferta diz {said}" if said else "a oferta está sem rótulo de acabamento")
-            + f", mas o preço da fonte reserva é da versão {finish or 'não informada'}")
+            + f", mas o preço d{where} é da versão {finish or 'não informada'}", "")
 
 
 def _rival_without_price(words: set[str], product: Product, others: list[Product]) -> bool:
@@ -440,14 +476,18 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append(f"nome diferente no TCGplayer: {pool[0].base}")
     words, text, said = _offer_label(offer)
     special = words - _FINISH_WORDS
-    if len(special) > 1 and not any("nonholo" in p.version_words(text) for p in same):
-        special = special - {"nonholo"}   # "Staff Non-Foil": Staff acha o produto; Non-Foil, o acabamento
+    named = special - {"nonholo"}         # "Staff Non-Foil": Staff acha o produto; Non-Foil, o acabamento
+    if named and not any("nonholo" in w and named <= w for w in (p.version_words(text) for p in same)):
+        special = named
     # Oferta comum nunca vale o preco de Master Ball, carimbada etc.; nem uma versao
     # especial o preco de outra ("Prerelease" x "Prerelease Staff").
     plain = [p for p in same if not p.is_other_version(text, special)]
     # versoes que o rotulo descreve; a de nome exato ganha
     labeled = [p for p in plain if special and special <= p.version_words(text)]
-    labeled = [p for p in labeled if p.version_words(text) == special] or labeled
+    # tiragem e acabamento ditos desempatam antes do nome exato ("Staff" x "Staff (1st Edition)")
+    run = words & {"1st", "reverse"}
+    exact = [p for p in plain if run and p.version_words(text) - {"foil", "holo"} == special | run]
+    labeled = (exact if special else []) or [p for p in labeled if p.version_words(text) == special] or labeled
     if not plain:
         return None, name_ok
     if not number and len({p.number for p in same}) > 1:
@@ -471,7 +511,7 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
             notes.append(f"a oferta diz {said}, mas a versão na tabela é "
                          + " ".join(chosen[0].qualifiers))
     else:
-        chosen = standard or plain
+        chosen = exact or standard or plain
     if len(chosen) == 1:
         product = chosen[0]
         finish, price, note = _pick_finish(product, words, versioned)
@@ -501,8 +541,8 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append("a versão na tabela é " + " ".join(product.qualifiers) + ", e a oferta não diz")
     elif only_offer:
         notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
-    if _says_mirror(offer.card_name, offer.finish) and not _says_mirror(product.name, finish):
-        notes.append("a oferta diz Mirror, e a versão na tabela não")
+    if _says_mirror(offer.card_name, offer.finish) or _says_mirror(product.name):
+        notes.append("Mirror não diz qual é a versão")
     if _vague(offer.card_name, offer.finish):
         notes.append(f"a oferta diz {said or offer.card_name}, e isso não diz qual é a versão")
     if _vague(product.name, ""):
@@ -511,6 +551,14 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
     run = (product.version_words(text) & {"1st", "reverse"}) - words
     if special and run:
         notes.append("a versão na tabela é " + " ".join(product.qualifiers) + f", e a oferta não diz {' '.join(sorted(run))}")
+
+    many, reason = many_finishes(words, product.prices, versioned or bool(odd_words(product.name, product.number)))
+    if many:
+        reason = "" if notes else reason
+        notes.append(many)
+
+    if any(not s.strip() for s in product.prices):
+        notes.append("a tabela não diz de qual acabamento é o preço")
 
     # Trava contra referencia inflada: compara com TODAS as versoes da carta.
     floor = min((p.cheapest() for p in same if p.cheapest()), default=price)
@@ -533,7 +581,7 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
     ref = TCGReference(card_name=product.base, set_name=offer.set_name, price_usd=price,
                        url=product.url, card_number=offer.card_number or product.number,
                        variant=label, source="tcgcsv")
-    return Resolved(ref, REVIEW_SCORE if notes else 1.0, "; ".join(notes), pricier), name_ok
+    return Resolved(ref, REVIEW_SCORE if notes else 1.0, "; ".join(notes), pricier, reason), name_ok
 
 
 def resolve_offers(offers: list[LigaOffer], source: TcgCsv | None = None) -> Resolution:

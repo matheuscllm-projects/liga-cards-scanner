@@ -169,7 +169,7 @@ def _bucket(rows: list["Comparison"], *, bold_margin: bool,
 
 def build_markdown(items: list["Comparison"], rate: float) -> str:
     """Monta a tabela markdown de entrega (string pronta pra imprimir)."""
-    from src.matching.card_matcher import PARTIAL_READ, PRICIER, UNCERTAIN
+    from src.matching.card_matcher import REASONS
     from src.pricing.margin import MIN_MARGIN_PERCENT, MIN_PRICE_BRL
 
     approved = [c for c in items if c.status == "approved"]
@@ -233,7 +233,7 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
         )
         count = Counter(c.review_reason for c in review)
         lines.append("> Por motivo: " + " · ".join(
-            f"{reason}: {count[reason]}" for reason in (PRICIER, UNCERTAIN, PARTIAL_READ) if count[reason]))
+            f"{reason}: {count[reason]}" for reason in REASONS if count[reason]))
         lines.append("")
         lines.extend(_bucket(review, bold_margin=False, with_match=True))
 

@@ -75,7 +75,7 @@ def _umbreon(finish="", number="059", name="Umbreon"):
 # ── versao certa ─────────────────────────────────────────────────────────
 @pytest.mark.parametrize("finish, usd, score, variant", [
     ("", 2.0, 1.0, "Holofoil"),
-    ("Foil", 2.0, 1.0, "Holofoil"),
+    ("Foil", 2.0, 0.9, "Holofoil"),          # pode ser a Reverse
     ("Reverse Foil", 3.0, 0.9, "Reverse Holofoil"),
     ("Master Ball", 80.0, 0.9, "Master Ball Pattern · Holofoil"),
     ("Foil + Masterball", 80.0, 0.9, "Master Ball Pattern · Holofoil"),

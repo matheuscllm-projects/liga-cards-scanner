@@ -80,7 +80,7 @@ def test_numero_da_propria_carta_com_zero_e_empate_de_preco():
     tables = {23821: _set(("Beedrill (H4)", "H04/H32", {"Holofoil": 50.0}))}
     assert _one(_umbreon(name="Beedrill", number="H04"), tables).score == 1.0
     got = _one(_umbreon("Foil"), _table(("Umbreon", {"Reverse Holofoil": 50.0, "Holofoil": 50.0})))
-    assert (got.ref.variant, got.score) == ("Holofoil", 1.0)
+    assert (got.ref.variant, got.score) == ("Holofoil", 0.9)      # "Foil" pode ser a Reverse
 
 
 def test_professor_do_nome_continua_exato_e_numero_de_outra_carta_nao():
@@ -373,7 +373,7 @@ def test_separador_do_rotulo_nao_muda_o_resultado(sep):
 def test_mirror_colado_ainda_pede_conferencia():
     for finish in ("MirrorFoil", "FoilMirror", "Mirror-foil"):
         got = _one(_umbreon(finish), _table(("Umbreon", {"Holofoil": 10.0})))
-        assert got.score < 1 and "Mirror" in got.note and tcgcsv.reserve_note(_umbreon(finish), "holofoil")
+        assert got.score < 1 and "Mirror" in got.note and tcgcsv.reserve_note(_umbreon(finish), "holofoil")[0]
 
 
 SAME = [("Masterball", "Master Ball"), ("Master-Ball", "Master Ball"), ("Bola Mestre", "Master Ball"), ("Pokeball", "Poke Ball"),
@@ -389,8 +389,8 @@ def test_grafias_da_mesma_versao_dao_uma_linha_e_o_mesmo_preco(one, two):
     table = _table(("Umbreon", {"Holofoil": 10.0, "1st Edition Holofoil": 60.0, "Reverse Holofoil": 5.0}), (name, {"Holofoil": 80.0}))
     a, b = _one(_umbreon(one), table), _one(_umbreon(two), table)
     assert (a.ref.price_usd, a.ref.url, a.score) == (b.ref.price_usd, b.ref.url, b.score)
-    assert _rows(("Umbreon", one, 20.0), ("Umbreon", two, 90.0)) == [20.0]
-    assert _rows((f"Umbreon ({one})", "", 20.0), (name, "", 90.0)) == [20.0]
+    assert tcgcsv.finish_key("Umbreon", one) == tcgcsv.finish_key("Umbreon", two) == tcgcsv.finish_key(name, "") != frozenset()
+    assert _rows(("Umbreon", one, 20.0), ("Umbreon", two, 90.0)) == [20.0, 90.0]   # preco sem versao: incertas, nenhuma some
 
 
 def test_versao_incerta_continua_em_linha_separada():
@@ -461,8 +461,8 @@ def test_versao_sem_acabamento_com_preco_da_reverse_pede_conferencia(product, fi
     assert both.ref.price_usd == 5.0 and both.score < 1 and "Reverse" in both.note
     unpriced = got({"Holofoil": None, "Reverse Holofoil": 5.0})
     assert unpriced.score < 1
-    for prices in ({"Reverse Holofoil": 5.0}, {"Holofoil": 5.0}, {"Holofoil": 5.0, "Reverse Holofoil": 40.0}):
-        assert (got(prices).ref.price_usd, got(prices).score) == (5.0, 1.0), prices
+    for prices, score in (({"Reverse Holofoil": 5.0}, 1.0), ({"Holofoil": 5.0}, 1.0), ({"Holofoil": 5.0, "Reverse Holofoil": 40.0}, 0.9)):
+        assert (got(prices).ref.price_usd, got(prices).score) == (5.0, score), prices
 
 
 @pytest.mark.parametrize("finish", ["Non-Foil", "NonFoil", "Non Foil", "SemFoil", "Sem Foil", "NaoFoil", "Não-Foil", "NonHolo", "Sem Holo",
@@ -573,7 +573,7 @@ def test_so_sem_sombra_inteiro_e_shadowless():
         for cards in (table, only):
             got = _one(_umbreon(said), cards)
             assert got is None or got.score < 1 and got.note, said
-        assert tcgcsv.reserve_note(_umbreon(said), "holofoil")
+        assert tcgcsv.reserve_note(_umbreon(said), "holofoil")[0]
 
 
 @pytest.mark.parametrize("name, finish", [("Umbreon", "Pattern"), ("Umbreon", "Padrão"), ("Umbreon (Pattern)", ""),
@@ -640,3 +640,63 @@ def test_nome_da_carta_nao_esconde_a_versao_que_faltou(tmp_path, name):
     state.mark("PRE", "u", "filtro_en_ausente", [_offer("Foil", 90.0, name)])
     state.mark("PRE", "u", "ok", [_offer("", 70.0, name)])
     assert any("não apareceram" in n and "Foil" in n for n in state.offers().notes)
+
+
+# ── 13. conferencia da volta unica: referencia que nao diz a versao ──────
+def test_planilha_nao_aprova_a_comum_e_a_master_ball_com_o_mesmo_preco():
+    ref = TCGReference("Umbreon", "Prismatic Evolutions", 50.0, "https://t/1", card_number="059")
+    rows = match_cards([_offer("", 60.0), _offer("Master Ball", 90.0)], [ref], 5.0)
+    assert [(c.price_liga_brl, c.status) for c in rows] == [(60.0, "approved"), (90.0, "review")] and "planilha" in rows[1].match_note
+
+
+@pytest.mark.parametrize("name, finish", [("Umbreon", "MirrorFoil"), ("Umbreon", "Mirror"), ("Umbreon (Mirror Foil)", ""), ("Umbreon", "")])
+def test_mirror_nos_dois_lados_continua_a_conferir(name, finish):
+    got = _one(_umbreon(finish, name=name), _table(("Umbreon (Mirror Foil)", {"Holofoil": 50.0})))
+    assert got is None or got.score < 1 and got.note
+
+
+@pytest.mark.parametrize("base", ["Umbreon (Staff)", "Umbreon"])
+def test_tiragem_dita_escolhe_o_produto_da_tiragem(base):
+    first = base[:-1] + " 1st Edition)" if base.endswith(")") else "Umbreon (1st Edition)"
+    said = "Staff 1st Edition" if "Staff" in base else "1st Edition"
+    table = _table((base, {"Unlimited": 70.0}), (first, {"1st Edition": 120.0}))
+    assert _one(_umbreon(said), table).ref.price_usd == 120.0
+    assert _one(_umbreon(said.replace("1st Edition", "").strip()), table).ref.price_usd == 70.0
+
+
+def test_non_foil_e_resolvido_dentro_da_versao_anunciada():
+    got = _one(_umbreon("Staff Non-Foil"), _table(("Umbreon (Non-Holo)", {"Normal": 5.0}), ("Umbreon (Staff)", {"Normal": 80.0})))
+    assert got.ref.price_usd == 80.0 and got.pricier
+
+
+def test_mesma_versao_em_outra_grafia_nao_prova_que_o_filtro_trouxe_o_resto():
+    def page(sid, finish):
+        shop = '<a href="?view=mp/showcase&id=7"></a>' + f'<div class="extras" title="Extra: {finish}"></div>'
+        return ROW.format(sid, "", "90,00", "Inglês", QUALITY.format("SP") + shop)
+    assert not liga_live.en_rows_complete(page(1, "Masterball"), page(2, "Master Ball"))
+    assert liga_live.en_rows_complete(page(1, "Masterball"), page(2, "Poke Ball"))
+
+
+# ── 14. o rotulo serve a mais de um acabamento: a conferir, com motivo proprio ──
+@pytest.mark.parametrize("finish, subs, reason", [
+    ("Foil", {"Holofoil": 9.0, "Reverse Holofoil": 40.0}, tcgcsv.FOIL_MANY), ("Foil", {"Holofoil": 9.0, "Reverse Holofoil": None}, tcgcsv.FOIL_MANY),
+    ("", {"Normal": 9.0, "Holofoil": 40.0}, tcgcsv.PLAIN_MANY), ("", {"Normal": 9.0, "Unlimited": 9.0}, tcgcsv.PLAIN_MANY),
+    ("Foil", {"Normal": 9.0, "Holofoil": 9.0}, ""), ("", {"Holofoil": 9.0}, ""), ("", {"Normal": 9.0, "Reverse Holofoil": 40.0}, ""),
+    ("Reverse Foil", {"Reverse Holofoil": 9.0, "Normal": 9.0}, ""), ("", {"Unlimited": 9.0, "1st Edition": 40.0}, "")])
+def test_mais_de_um_acabamento_possivel_vai_a_conferir_nas_duas_fontes(finish, subs, reason):
+    offer = _offer(finish, 10.0)
+    [table] = match_cards([offer], [], 5.0, resolved={0: _one(offer, _table(("Umbreon", subs)))})
+    assert (table.status == "review", table.review_reason) == (bool(reason), reason)
+    camel = {"Holofoil": "holofoil", "Reverse Holofoil": "reverseHolofoil", "Normal": "normal", "Unlimited": "unlimited", "1st Edition": "1stEdition"}
+    chosen = "reverseHolofoil" if "Reverse" in finish else "holofoil" if finish else camel[next(iter(subs))]
+    ref = TCGReference("Umbreon", offer.set_name, 9.0, "https://t/1", card_number="059", variant=chosen, source="pokemontcg",
+                       variants=tuple(camel[s] for s in subs))
+    [backup] = match_cards([offer], [ref], 5.0)
+    assert (backup.status == "review", backup.review_reason) == (bool(reason), reason)
+
+
+def test_resumo_conta_os_dois_motivos_de_acabamento():
+    table = _table(("Umbreon", {"Normal": 9.0, "Holofoil": 40.0, "Reverse Holofoil": 60.0}))
+    offers = [LigaOffer("Umbreon", "Prismatic Evolutions", 60.0, f"https://liga/{i}", card_number="059", finish=f) for i, f in enumerate(["", "", "Foil"])]
+    text = build_markdown(match_cards(offers, [], 5.0, resolved={i: _one(o, table) for i, o in enumerate(offers)}), 5.0)
+    assert f"{tcgcsv.FOIL_MANY}: 1 · {tcgcsv.PLAIN_MANY}: 2" in text

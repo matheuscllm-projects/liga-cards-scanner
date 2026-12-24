@@ -152,7 +152,7 @@ Desde 2026-07-02 a entrega é o **formato padrão da frota** (espelho do
 1. **🟢 Aprovados (match exato)** — margem em **negrito**:
    `| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |`
 2. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
-3. **⚠️ A conferir (fora do cálculo de arbitragem)** — `match_score` < 1: status `review`, margem, ROI e Dif em `—`, fora do ranking e dos totais; os dois preços, os dois links e o motivo ficam (`review_reason`: só mais cara que outra versão da carta; carta, versão ou acabamento incerto; leitura incompleta), com a conta por motivo no topo da lista. Regra do dono (24/12/2026): "Na dúvida, excluir a oferta do cálculo de arbitragem." No XLSX, aba própria.
+3. **⚠️ A conferir (fora do cálculo de arbitragem)** — `match_score` < 1: status `review`, margem, ROI e Dif em `—`, fora do ranking e dos totais; os dois preços, os dois links e o motivo ficam (`review_reason`: só mais cara que outra versão da carta; "Foil" ou sem rótulo com mais de um acabamento possível; carta, versão ou acabamento incerto; leitura incompleta), com a conta por motivo no topo da lista. Regra do dono (24/12/2026): "Na dúvida, excluir a oferta do cálculo de arbitragem." No XLSX, aba própria.
 4. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
 
 - **Carta** = nome **+ número**, SEM `#` (ex. `Umbreon ex 161`, estilo MYP). O número vem de `Comparison.card_number`; sem número, só o nome; não duplica se já está no nome.
@@ -364,6 +364,14 @@ src/reporting/
   "Mirror") ou que se contradiz ("Non-Foil Foil", "Normal Foil"): "A conferir", na tabela do dia e na
   reserva. Só "Sem Sombra" inteiro é Shadowless. Termo novo no código exige dizer o que ele significa em
   `tests/test_varredura_versoes.py` (`LIGA_VARREDURA=completa` cruza todos os pares com todas as tabelas).
+- **Mais de um acabamento possível** vai para "A conferir", mesmo valendo o mais barato (dono, 24/12/2026):
+  (A) "Foil" com Holofoil e Reverse na carta; (B) sem rótulo com Normal e Holofoil, ou Normal e Unlimited.
+  Reverse e 1ª edição não contam no B, porque viriam ditas no rótulo; carta de um acabamento só segue limpa.
+  Vale na tabela do dia e na reserva (`tcgcsv.many_finishes`).
+- **Preço que não informa a versão** (planilha `csv`, reserva de outra variante) nunca confirma versão: a
+  oferta que diz versão ou acabamento vai para "A conferir". "Mirror" vai sempre, mesmo se a tabela disser Mirror.
+- **Leitura com ressalva** (página incompleta ou sem o filtro de Inglês) vale para todas as ofertas daquela página: se uma leitura
+  tem ressalva e outra não, a dúvida vence, e a oferta repetida sai uma vez só. Acabamento sem nome na tabela não confirma versão.
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
   Master Ball, carimbada etc. Nem uma versão especial recebe o preço de outra
   ("Prerelease" x "Prerelease Staff").
@@ -642,6 +650,9 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
 
 Pendências vivas:
 
+- **Medir o caso B na amostra real** ("sem rótulo, mais de um acabamento possível"), com pelo menos 10 cartas.
+  Se ela provar que oferta sem rótulo é mesmo a comum, afrouxar só o B em `tcgcsv.many_finishes`, com essa
+  prova. No catálogo guardado, o B tira cerca de um terço das ofertas sem rótulo; o A, 16% das "Foil".
 - **"Reverse Foil" contra produto "(Reverse Holofoil)"** vai para "A conferir" só pela grafia: perde
   oportunidade, não aprova errado (revisão de 24/12/2026, deixado para depois).
 

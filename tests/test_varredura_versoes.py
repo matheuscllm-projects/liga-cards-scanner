@@ -1,8 +1,10 @@
 """Varredura (24/12/2026): todo termo de versao que o codigo reconhece, sozinho e em pares, no acabamento
-e no nome, contra tabelas com e sem a versao. So sai aprovada a oferta que diz, sem ambiguidade, a versao do
+e no nome, contra tabelas com e sem a versao, nas tres fontes (tabela do dia, reserva, planilha) e com o termo
+na oferta, na tabela e nos dois lados. So sai aprovada a oferta que diz, sem ambiguidade, a versao do
 preco. LIGA_VARREDURA=completa cruza todos os pares com todas as tabelas (minutos). O significado de cada termo esta escrito AQUI, a mao, e nao vem do codigo. Precos inventados."""
 import os
 import re
+import sys
 from functools import lru_cache
 from itertools import combinations
 
@@ -76,7 +78,14 @@ def _may_be_exact(terms, version, needs, sub, subs):
         return False
     _, finish, first = said
     reverse, holo = "Reverse" in sub, "Holofoil" in sub
+    if needs == FOIL and finish not in (FOIL, REVERSE):       # "Reverse Foil" tambem diz foil
+        return False
     if needs == REVERSE and finish != REVERSE or needs == FIRST and not first or needs == PLAIN and finish != PLAIN:
+        return False
+    fits = [s for s in subs if ("1st" in s) == first and (
+        "Reverse" in s if finish == REVERSE else "Holofoil" in s if finish == FOIL
+        else not re.search("Holofoil|Reverse", s) if finish == PLAIN else bool(version) or "Reverse" not in s)]
+    if len(fits) > 1:       # o rotulo serve a mais de um acabamento da carta
         return False
     if first != ("1st" in sub) and needs != FIRST:
         return False
@@ -150,11 +159,59 @@ def test_nenhum_rotulo_ambiguo_sai_aprovado(title, cards):
     assert not wrong, f"{len(wrong)}: {wrong[:12]}"
 
 
+def _exact(offer, ref):
+    """A oferta sai do matcher sem ressalva com este preco?"""
+    rows = match_cards([offer], [ref], 5.0)
+    return bool(rows) and rows[0].status != "review"
+
+
+@pytest.mark.parametrize("term", [t for t in SAYS if t])
+def test_termo_na_tabela_ou_nos_dois_lados(term, monkeypatch):
+    """Produto chamado "Umbreon (termo)": so vale para a oferta que diz o mesmo, e nunca se o termo e vago."""
+    said, name = SAYS[term], f"Umbreon ({term})"
+    same = {t: {t} for t in ("Sombra", "Shadow", "Com Sombra", "Unlimited") if t == term}   # o mesmo texto nos dois lados e a mesma versao
+    monkeypatch.setattr(sys.modules[__name__], "SAYS", {**SAYS, **same})
+    said = same.get(term, said)
+    needs = next((n for n in (REVERSE, FIRST, PLAIN, FOIL) if n in said), None)
+    version = said - FINISHES | (said & {FILLER, "edicao", UNLIMITED, VAGUE})     # estes nunca viram versao dita
+    labels = [("", ()), (term, (term,)), ("Foil", ("foil",)), (f"{term} Foil", (term, "foil")), ("Reverse Foil", ("Reverse Foil",)),
+              (f"{term} Reverse", (term, "reverse")), ("1st Edition", ("1st Edition",)), (f"{term} 1st Edition", (term, "1st Edition")),
+              (f"{term} Non-Foil", (term, "Non-Foil")), ("Master Ball", ("Master Ball",))]
+    offers = [("Umbreon", f, t) for f, t in labels] + [(name, f, (term, *t)) for f, t in labels]
+    wrong = []
+    for subs in SUBS:
+        for cards in ([(name, version, needs)], [("Umbreon", set(), None), (name, version, needs)]):
+            products = tcgcsv.parse_products(*_set(*[(n, "059/131", {s: v * (1 if i else 3) if len(cards) > 1 else v for s, v in subs.items()})
+                                                     for i, (n, _, _) in enumerate(cards)]))
+            for offer_name, finish, terms in offers:
+                got, _ = tcgcsv.resolve_card(_umbreon(finish, name=offer_name), products)
+                if got is None or got.score < 1 and not got.pricier:
+                    continue
+                _, v, need = cards[int(got.ref.url.rsplit("/", 1)[1]) - 1]
+                if not _may_be_exact(terms, v, need, got.ref.variant.split(" · ")[-1], subs):
+                    wrong.append((offer_name, finish, got.ref.variant, sorted(subs), len(cards)))
+    for source, variant in (("", ""), ("pokemontcg", "holofoil"), ("pokemontcg", "normal"), ("pokemontcg", "reverseHolofoil")):
+        for offer_name, finish, terms in offers:       # preco so por carta, com o termo no nome: nunca prova a versao
+            ref = TCGReference(name, "Prismatic Evolutions", 100.0, "https://t/1", card_number="059", variant=variant, source=source)
+            if said - {NORMAL} and _exact(_umbreon(finish, name=offer_name), ref):
+                wrong.append((offer_name, finish, source or "planilha", variant))
+    assert not wrong, f"{len(wrong)}: {wrong[:12]}"
+
+
+def test_planilha_sem_versao_nunca_confirma_versao():
+    ref = TCGReference("Umbreon", "Prismatic Evolutions", 100.0, "https://t/1", card_number="059")
+    wrong = [(n, f) for n, f, terms in LABELS
+             if set().union(*(SAYS[t] for t in terms)) - {NORMAL} and _exact(_umbreon(f, name=n), ref)]
+    assert not wrong, f"{len(wrong)}: {wrong[:12]}"
+    rows = match_cards([_umbreon(f, name=n) for n, f, _ in LABELS], [ref], 5.0)
+    assert sum(c.status != "review" for c in rows) == 1        # so a oferta que nao diz nada
+
+
 @pytest.mark.parametrize("variant", ["normal", "holofoil", "reverseHolofoil", "1stEditionHolofoil",
                                      "1stEditionNormal", "unlimitedHolofoil", "unlimited", ""])
 def test_fonte_reserva_tambem_nao_aprova_ambiguo(variant):
     sub = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", variant).replace("reverse", "Reverse").replace("holofoil", "Holofoil")
-    wrong = [(n, f) for n, f, terms in LABELS if not tcgcsv.reserve_note(_umbreon(f, name=n), variant)
+    wrong = [(n, f) for n, f, terms in LABELS if not tcgcsv.reserve_note(_umbreon(f, name=n), variant)[0]
              and not _may_be_exact(terms, set(), None, sub, {sub: 1})]
     assert not wrong, f"{len(wrong)}: {wrong[:12]}"
 
@@ -175,3 +232,29 @@ def test_na_reserva_nunca_duas_aprovadas_com_a_mesma_referencia():
     offers = [_umbreon(f) for n, f, terms in LABELS if n == "Umbreon"]
     rows = [c for c in match_cards(offers, [ref], 5.0) if c.status != "review"]
     assert len(rows) == 1
+
+
+# ── as duas perguntas que a varredura nao fazia (24/12/2026) ─────────────
+def _match(table, *offers):
+    products = tcgcsv.parse_products(*table)
+    return match_cards(list(offers), [], 5.2, resolved={
+        i: tcgcsv.resolve_card(o, products)[0] for i, o in enumerate(offers)})
+
+
+@pytest.mark.parametrize("subs", [{"": 50.0}, {"Holofoil": 50.0, " ": 40.0}, {"Holofoil": 50.0, "": None}])
+@pytest.mark.parametrize("finish", ["", "Foil", "Reverse Foil"])
+def test_acabamento_sem_nome_na_tabela_nunca_confirma(subs, finish):
+    rows = _match(_set(("Umbreon", "059/131", subs)), _umbreon(finish))
+    assert [r.status for r in rows] == ["review"]
+
+
+@pytest.mark.parametrize("inverte", [False, True])
+@pytest.mark.parametrize("preco, rotulo, linhas", [(200.0, "", 1), (190.0, "", 2), (200.0, "Holo", 1)])
+def test_mesma_pagina_lida_duas_vezes_a_duvida_vence(inverte, preco, rotulo, linhas):
+    table = _set(("Umbreon", "059/131", {"Holofoil": 100.0}))
+    clean, doubt = _umbreon(rotulo), _umbreon()
+    clean.price_brl, doubt.note = preco, "lista de vendedores incompleta"
+    assert [r.status for r in _match(table, clean)] == ["approved"]
+    rows = _match(table, *([doubt, clean] if inverte else [clean, doubt]))
+    assert [r.status for r in rows] == ["review"] * linhas
+    assert all("lista de vendedores incompleta" in r.match_note and r.margin_percent is None for r in rows)

@@ -72,7 +72,7 @@ from pathlib import Path
 
 from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
 from src.collectors.set_catalog import BY_CODE, CATALOG, find_by_name
-from src.collectors.tcgcsv import finish_words, is_alternate_label, split_name, version_label
+from src.collectors.tcgcsv import finish_key
 from src.matching.normalization import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -508,15 +508,15 @@ def en_rows_complete(first_html: str, html: str) -> bool:
            for o in parse_seller_offers(html, {})):
         return False
     # por loja e tambem por acabamento: a Master Ball da loja pode sumir e a comum dela ficar
-    before, now = (Counter(k for o in _en_nm(page) for k in ([o.seller, (o.seller, o.finish)] if o.finish else [o.seller]))
+    before, now = (Counter(k for o in _en_nm(page) for k in ([o.seller, (o.seller, finish_key("", o.finish))] if o.finish else [o.seller]))
                    for page in (first_html, html))
     if before - now:
         return False
     # nova = nem o id nem a loja com o mesmo acabamento, em ingles ou sem idioma lido, estavam la
     old = _rows(first_html)
     ids = {i for i, _, _ in old}
-    sellers = {(o.seller, o.finish) for _, o, _ in old if o.seller and (o.is_en or not o.languages)}
-    return bool(now) or any(proof and i and i not in ids and (o.seller, o.finish) not in sellers
+    sellers = {(o.seller, finish_key("", o.finish)) for _, o, _ in old if o.seller and (o.is_en or not o.languages)}
+    return bool(now) or any(proof and i and i not in ids and (o.seller, finish_key("", o.finish)) not in sellers
                             for i, o, proof in _rows(html))
 
 
@@ -858,14 +858,9 @@ class ScanState:
                 # so valem as ofertas de agora; a versao que faltou vira aviso, sem preco: mesmo a
                 # leitura dada como inteira pode ter parado antes de todas as linhas carregarem
                 name = entry["offers"][0]["card_name"]
-
-                def version(finish: str) -> frozenset[str]:
-                    said = " ".join([*split_name(name)[1], finish])   # a carta "Ultra Ball" nao diz a estampa
-                    foil = not is_alternate_label(said) and finish_words(said) & {"foil", "holo"}
-                    return version_label(name, finish) | ({"foil"} if foil else set())
-                now = {version(f) for f in (seen if seen is not None else [o["finish"] for o in entry["offers"]])}
+                now = {finish_key(name, f) for f in (seen if seen is not None else [o["finish"] for o in entry["offers"]])}
                 earlier = [o.get("finish", "") for o in before] + old.get("gone", [])
-                if gone := [f for f in dict.fromkeys(earlier) if version(f) not in now]:
+                if gone := [f for f in dict.fromkeys(earlier) if finish_key(name, f) not in now]:
                     entry["gone"] = gone
         self.cards(ed_code)[url] = entry
         self.save()

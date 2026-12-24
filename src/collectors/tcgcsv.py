@@ -194,6 +194,7 @@ class Resolved:
     ref: TCGReference
     score: float = 1.0
     note: str = ""
+    pricier: bool = False   # a unica ressalva e custar mais que outra versao da carta
 
 
 @dataclass
@@ -493,21 +494,24 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
     floor = min((p.cheapest() for p in same if p.cheapest()), default=price)
     label = " · ".join([*(product.qualifiers if product.version_words(text) else ()),
                         *([finish] if finish else [])])
+    unpriced = ((versioned and any(p.cheapest() is None for p in same))
+                or _rival_without_price(words, product, same if versioned else standard))
+    mismatch = not _finish_matches(words, finish, versioned) or (      # versao sem acabamento no rotulo pode ser a Holofoil
+        versioned and "reverse" in finish.lower() and not words & {"reverse", "foil", "holo"} and len(product.prices) > 1)
+    pricier = price > floor + 0.005 and not (notes or unpriced or mismatch)
     if price > floor + 0.005:
         notes.append(f"preço da versão {label}; a mais barata vale US${floor:,.2f}, "
                      "confira o acabamento na oferta")
-    elif ((versioned and any(p.cheapest() is None for p in same))
-          or _rival_without_price(words, product, same if versioned else standard)):
+    elif unpriced:
         notes.append(f"preço da versão {label}; outra versão está sem preço hoje, "
                      "confira o acabamento na oferta")
-    elif not _finish_matches(words, finish, versioned) or (      # versao sem acabamento no rotulo pode ser a Holofoil
-            versioned and "reverse" in finish.lower() and not words & {"reverse", "foil", "holo"} and len(product.prices) > 1):
+    elif mismatch:
         notes.append((f"a oferta diz {said}" if said else "a oferta está sem rótulo de acabamento")
                      + f", mas o preço é da versão {label}")
     ref = TCGReference(card_name=product.base, set_name=offer.set_name, price_usd=price,
                        url=product.url, card_number=offer.card_number or product.number,
                        variant=label, source="tcgcsv")
-    return Resolved(ref, REVIEW_SCORE if notes else 1.0, "; ".join(notes)), name_ok
+    return Resolved(ref, REVIEW_SCORE if notes else 1.0, "; ".join(notes), pricier), name_ok
 
 
 def resolve_offers(offers: list[LigaOffer], source: TcgCsv | None = None) -> Resolution:

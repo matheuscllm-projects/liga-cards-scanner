@@ -31,6 +31,7 @@ HUMAN_LABELS = {
     "variant": "Versao da referencia",
     "price_source": "Fonte do preco",
     "match_note": "Conferir",
+    "review_reason": "Motivo",
 }
 
 CURRENCY_BRL_COLS = {"price_liga_brl", "price_tcg_brl"}

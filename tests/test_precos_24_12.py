@@ -539,3 +539,24 @@ def test_a_conferir_tem_aba_propria_na_planilha(tmp_path):
     links = {ws.title: [row[7].value[13:] for row in ws.iter_rows(min_row=2)] for ws in book}
     assert links == {"Deals": ["certa", "cara"], "A conferir": ["duvida", "barata"]}
     assert {row[5].value for row in book["A conferir"].iter_rows(min_row=2)} == {None}
+
+
+# --- motivo de cada linha a conferir, e a conta por motivo ------------------------------------------
+@pytest.mark.parametrize("finish, versao, only", [
+    ("Master Ball", {"Holofoil": 40.0}, True),                               # so e mais cara que a comum
+    ("Master Ball", {"Holofoil": 40.0, "Reverse Holofoil": 30.0}, False),    # e o acabamento tambem e incerto
+    ("Master Ball + Staff", {"Holofoil": 40.0}, False), ("Master Ball", {"Holofoil": 1.0}, None)])
+def test_so_a_versao_mais_cara_tem_motivo_proprio(finish, versao, only):
+    got = _one(_umbreon(finish), _table(("Umbreon", {"Holofoil": 2.0}), ("Umbreon (Master Ball Pattern)", versao)))
+    assert (got.score, got.pricier) == (1.0, False) if only is None else got.score < 1 and got.pricier is only
+
+
+def test_o_resumo_conta_as_linhas_a_conferir_por_motivo():
+    ref = TCGReference("Umbreon", "X", 100.0, "https://t/1", variant="Holofoil")
+    offers = [LigaOffer("Umbreon", "X", 60.0 + i, f"https://liga/{i}", note=note) for i, note in enumerate(["", "", "sem filtro", ""])]
+    found = {0: tcgcsv.Resolved(ref, 0.9, "preço da versão Y", True), 1: tcgcsv.Resolved(ref, 0.9, "a oferta diz Mirror"),
+             2: tcgcsv.Resolved(ref, 0.9, "preço da versão Y", True), 3: tcgcsv.Resolved(ref, 0.9, "preço da versão Y", True)}
+    text = build_markdown(match_cards(offers, [], 5.0, resolved=found), 5.0)
+    assert ("> Por motivo: versão mais cara que a mais barata da carta: 2 · carta, versão ou acabamento incerto: 1 · "
+            "leitura da página incompleta: 1") in text
+    assert "0.90 (versão mais cara que a mais barata da carta: preço da versão Y)" in text

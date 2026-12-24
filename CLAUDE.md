@@ -152,7 +152,7 @@ Desde 2026-07-02 a entrega é o **formato padrão da frota** (espelho do
 1. **🟢 Aprovados (match exato)** — margem em **negrito**:
    `| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |`
 2. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
-3. **⚠️ A conferir (fora do cálculo de arbitragem)** — `match_score` < 1: status `review`, margem, ROI e Dif em `—`, fora do ranking e dos totais; os dois preços, os dois links e o motivo ficam. Regra do dono (24/12/2026): "Na dúvida, excluir a oferta do cálculo de arbitragem." No XLSX, aba própria.
+3. **⚠️ A conferir (fora do cálculo de arbitragem)** — `match_score` < 1: status `review`, margem, ROI e Dif em `—`, fora do ranking e dos totais; os dois preços, os dois links e o motivo ficam (`review_reason`: só mais cara que outra versão da carta; carta, versão ou acabamento incerto; leitura incompleta), com a conta por motivo no topo da lista. Regra do dono (24/12/2026): "Na dúvida, excluir a oferta do cálculo de arbitragem." No XLSX, aba própria.
 4. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
 
 - **Carta** = nome **+ número**, SEM `#` (ex. `Umbreon ex 161`, estilo MYP). O número vem de `Comparison.card_number`; sem número, só o nome; não duplica se já está no nome.

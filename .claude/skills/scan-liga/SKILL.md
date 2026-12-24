@@ -61,7 +61,7 @@ python src/main.py
     curada)
   - ⚠️ **A conferir (fora do cálculo de arbitragem)** — versão, edição ou
     leitura incerta: sem margem, ROI nem diferença, fora do ranking e dos
-    totais; `Match` traz o motivo
+    totais; `Match` traz o motivo, e o topo da lista conta por motivo
 
 ## 3. Regras invioláveis (frota)
 

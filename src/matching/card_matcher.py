@@ -49,6 +49,12 @@ CROSS_NUMBER_SCORE = 0.8
 SET_NUMBER_SCORE = 0.9
 
 
+# Motivos da lista "A conferir", na ordem do resumo.
+PRICIER = "versão mais cara que a mais barata da carta"
+UNCERTAIN = "carta, versão ou acabamento incerto"
+PARTIAL_READ = "leitura da página incompleta"
+
+
 class MatchResult(list):
     """Lista de Comparison + `discards`: ofertas recebidas que NAO viraram
     linha, por motivo. len(self) + sum(discards.values()) == ofertas recebidas."""
@@ -81,6 +87,7 @@ class Comparison:
     variant: str = ""       # versao do preco de referencia ("Reverse Holofoil")
     price_source: str = ""  # "tcgcsv" | "pokemontcg" | ""
     match_note: str = ""    # por que a linha pede conferencia
+    review_reason: str = "" # PRICIER | UNCERTAIN | PARTIAL_READ; "" = linha certa
 
 
 # Palavras que mudam a CARTA, nao a grafia: Pikachu, Pikachu V e Pikachu VMAX
@@ -294,6 +301,7 @@ def match_cards(
             if note:
                 score = min(score, SET_NUMBER_SCORE)
         version_score = score
+        pricier = i in resolved and resolved[i].pricier
         if offer.note:   # ressalva da coleta: a linha pede conferencia
             score = min(score, SET_NUMBER_SCORE)
             note = "; ".join(filter(None, [note, offer.note]))
@@ -329,6 +337,8 @@ def match_cards(
                 variant=ref.variant,
                 price_source=ref.source,
                 match_note=note,
+                review_reason=("" if not review else UNCERTAIN if version_score < 1 and not pricier
+                               else PARTIAL_READ if offer.note else PRICIER),
             )
         )
         if version_score < 1:

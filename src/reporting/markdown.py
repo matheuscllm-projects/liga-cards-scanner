@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from .chat_format import reference_price
 
+from collections import Counter
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -151,7 +152,7 @@ def _row(idx: int, c: "Comparison", *, bold_margin: bool,
         _links(c),
     ]
     if with_match:
-        note = getattr(c, "match_note", "")
+        note = ": ".join(filter(None, [c.review_reason, c.match_note]))
         cells.append(f"{c.match_score:.2f}" + (f" ({_escape(note)})" if note else ""))
     return "| " + " | ".join(cells) + " |"
 
@@ -168,6 +169,7 @@ def _bucket(rows: list["Comparison"], *, bold_margin: bool,
 
 def build_markdown(items: list["Comparison"], rate: float) -> str:
     """Monta a tabela markdown de entrega (string pronta pra imprimir)."""
+    from src.matching.card_matcher import PARTIAL_READ, PRICIER, UNCERTAIN
     from src.pricing.margin import MIN_MARGIN_PERCENT, MIN_PRICE_BRL
 
     approved = [c for c in items if c.status == "approved"]
@@ -229,6 +231,9 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
             "> Match score < 1.00 — a versão, a edição ou a leitura é incerta: sem margem "
             "nem lucro. Confira nos dois links; o motivo está na coluna Match."
         )
+        count = Counter(c.review_reason for c in review)
+        lines.append("> Por motivo: " + " · ".join(
+            f"{reason}: {count[reason]}" for reason in (PRICIER, UNCERTAIN, PARTIAL_READ) if count[reason]))
         lines.append("")
         lines.extend(_bucket(review, bold_margin=False, with_match=True))
 

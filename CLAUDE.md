@@ -104,6 +104,8 @@ Flags do `collect_liga_live.py` (verificadas no argparse):
 - `--headless` — Chrome invisível (AVISO: o Cloudflare costuma barrar headless;
   o padrão headful é o que funciona).
 - `--csv PATH` — onde salvar o CSV de ofertas (default `data/liga_offers.csv`).
+- `--state PATH` — arquivo da retomada (default `data/liga_live_state.json`). Com `--csv` e
+  `--state` numa pasta própria, uma coleta de teste não mexe na retomada nem na planilha da anterior.
 - `--no-report` — só coleta e salva o CSV; não roda o relatório TCG no final.
 
 Windows (PC do operador): `01_setup.ps1` → `02_scan_liga.ps1` → `03_scan_real.ps1`

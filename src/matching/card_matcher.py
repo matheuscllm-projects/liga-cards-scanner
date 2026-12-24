@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import re
 from dataclasses import dataclass
 
 from src.collectors.liga_pokemon import LigaOffer
@@ -24,6 +25,7 @@ from src.matching.normalization import (
     normalize_card_name,
     normalize_card_number,
     normalize_set_name,
+    normalize_text,
 )
 from src.pricing.currency import convert_usd_to_brl
 from src.pricing.margin import (
@@ -175,14 +177,23 @@ def _gallery_ref(
     return found[0] if found else None
 
 
+_SAME_LABEL = {"foil", "holo", "holofoil", "holografica", "normal", "extra"}
+
+
 def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
     """A mesma carta chega uma vez por acabamento anunciado. Quando dois rotulos
     dao na MESMA versao (uns vendedores marcam "Foil", outros nada), fica so a
     oferta mais barata. Linha certa e linha a conferir nao se substituem.
     ``unproven``: id() das linhas cuja VERSAO e incerta (a ressalva da coleta nao
-    conta): rotulos diferentes podem ser cartas diferentes e ficam todos."""
+    conta): rotulos diferentes podem ser cartas diferentes e ficam todos. So "Foil"
+    contra nada e o mesmo rotulo: "Mirror", "Pattern" ou a bola, no acabamento ou
+    entre parenteses no nome, fazem outra linha."""
+    def label(c: Comparison) -> frozenset[str]:
+        said = " ".join([*re.findall(r"[(\[]([^)\]]*)", c.card_name), c.finish])
+        return frozenset(normalize_text(re.sub(r"[+/-]", " ", said)).split()) - _SAME_LABEL
+
     def key_of(c: Comparison) -> tuple:
-        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1,
+        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1, label(c),
                 c.finish if id(c) in unproven else None)
 
     best: dict[tuple, Comparison] = {}

@@ -73,6 +73,7 @@ _WORD_ALIASES = {"pokeball": "poke ball", "masterball": "master ball",
                  "primeira": "1st", "first": "1st", "1a": "1st", "reversa": "reverse",
                  "reverso": "reverse", "holofoil": "holo", "edition": "", "edicao": "",
                  "pattern": "", "padrao": "", "card": "", "carta": "", "de": "", "da": "",
+                 "sombra": "shadowless", "erro": "error", "misprint": "error",
                  "extra": "", "normal": "", "holografica": "holo", "mirror": ""}
 
 
@@ -84,9 +85,15 @@ _ALTERNATE_WORDS = {"pattern", "ball", "symbol", "stamp", "stamped", "staff", "p
 _FINISH_WORDS = {"foil", "holo", "reverse", "1st"}
 
 
+# Dito no nome do produto, muda o preco e nem sempre vira acabamento na tabela: "(Reverse
+# Holofoil)", "(Gold Foil)", "(Non-Holo)", "(Shadowless)".
+_PRINT_WORDS = _FINISH_WORDS | {"nonholo", "shadowless", "error"}
+
+
 def finish_words(label: str) -> set[str]:
+    label = re.sub(r"\bnon[\s-]*holo(?:foil)?\b", "nonholo", label, flags=re.IGNORECASE)
     words = " ".join(_WORD_ALIASES.get(w, w)
-                     for w in normalize_text(label.replace("+", " ")).split())
+                     for w in normalize_text(re.sub(r"[+/-]", " ", label)).split())
     return set(words.split())
 
 
@@ -386,7 +393,7 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
             notes.append(f"rótulo da Liga não reconhecido ({said}); "
                          "usei a versão mais barata")
             chosen = plain
-        elif chosen[0].version_words(text) != special:
+        elif chosen[0].version_words(text) - _FINISH_WORDS != special:   # "Cosmos Holo" = "Cosmos Holo"
             notes.append(f"a oferta diz {said}, mas a versão na tabela é "
                          + " ".join(chosen[0].qualifiers))
     else:
@@ -412,6 +419,11 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
             and told - finish_words(" ".join(product.qualifiers))):
         notes.append(f"a oferta diz ({' '.join(offer_quals)}), mas a versão na tabela é "
                      + " ".join(product.qualifiers))
+    elif not special and product.version_words(text) and finish_words(
+            " ".join(product.qualifiers)) & _PRINT_WORDS and product.version_words(text) - words:
+        notes.append("a versão na tabela é " + " ".join(product.qualifiers) + ", e a oferta não diz")
+    elif (words | told) & _PRINT_WORDS - _FINISH_WORDS - finish_words(" ".join(product.qualifiers)):
+        notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
 
     # Trava contra referencia inflada: compara com TODAS as versoes da carta.
     floor = min((p.cheapest() for p in same if p.cheapest()), default=price)

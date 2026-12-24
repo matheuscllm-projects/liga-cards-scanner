@@ -65,6 +65,7 @@ import logging
 import re
 import time
 import urllib.parse
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -492,6 +493,21 @@ def en_filter_applied(html: str) -> bool:
     return True
 
 
+def _en_nm(html: str) -> list[SellerOffer]:
+    return [o for o in parse_seller_offers(html, {})
+            if o.is_en and o.is_nm and not o.auction and not o.other_product]
+
+
+def en_rows_complete(first_html: str, html: str) -> bool:
+    """As linhas da Liga chegaram inteiras depois do filtro? Nao, se um vendedor
+    EN+NM que ja estava na pagina sumiu, ou se ha vendedor EN ainda sem a condicao:
+    "nao tem oferta EN" seria conclusao falsa."""
+    if any(o.is_en and not o.condition for o in parse_seller_offers(html, {})):
+        return False
+    before, now = Counter(o.seller for o in _en_nm(first_html)), Counter(o.seller for o in _en_nm(html))
+    return not before - now
+
+
 def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:
     """Escolhe a oferta de COMPRA: a mais barata que seja EN + NM exato e
     nao-leilao.
@@ -793,6 +809,14 @@ class ScanState:
 
     def mark(self, ed_code: str, url: str, status: str,
              offer: LigaOffer | list[LigaOffer] | None = None, unreadable: int = 0):
+        old = self.cards(ed_code).get(url)
+        if not offer and status in self.RETRY_STATUSES and old and (
+                old.get("offers") or old.get("offer")):
+            # releitura que falhou nao apaga a oferta ja lida: segue com a data e o
+            # aviso dela, e o proximo --resume tenta de novo
+            logger.warning("%s: a releitura falhou (%s); mantida a oferta anterior.",
+                           url, self.RETRY_STATUSES[status])
+            return
         entry: dict = {"status": status, "ts": datetime.now().isoformat()}
         if unreadable:   # ofertas EN+NM ilegiveis ao lado da escolhida
             entry["unreadable"] = unreadable
@@ -1151,8 +1175,10 @@ def collect_live(
                         def filter_applied(html: str) -> bool:
                             # Tinha vendedores e ficou sem nenhum: o AJAX nao
                             # trouxe as linhas, e isso nao prova "sem oferta EN".
-                            return en_filter_applied(html) and not (
-                                had_stores and _soup(html).select_one("div.store") is None)
+                            return (en_filter_applied(html)
+                                    and en_rows_complete(first_html, html)
+                                    and not (had_stores and _soup(html).select_one(
+                                        "div.store") is None))
 
                         en_filter_ok = session.apply_en_filter()
                         session._scroll_until_stable("div.store")

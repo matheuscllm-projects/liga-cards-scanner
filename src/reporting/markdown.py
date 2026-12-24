@@ -167,6 +167,9 @@ def _bucket(rows: list["Comparison"], *, bold_margin: bool,
     return lines
 
 
+NO_SALES_CHECK = "Preço de referência sem checagem de vendas recentes"
+
+
 def build_markdown(items: list["Comparison"], rate: float) -> str:
     """Monta a tabela markdown de entrega (string pronta pra imprimir)."""
     from src.matching.card_matcher import REASONS
@@ -191,9 +194,10 @@ def build_markdown(items: list["Comparison"], rate: float) -> str:
             f"> Ofertas sem linha: sem referência válida: "
             f"{d.get('sem_referencia_valida', 0)} · sem preço Liga válido: "
             f"{d.get('sem_preco_liga', 0)} · sem match: {d.get('sem_match', 0)}"
-            + (f" · repetidas da mesma versão, mais caras: {d['mesma_versao']}"
+            + (f" · repetidas da mesma versão, iguais ou mais caras: {d['mesma_versao']}"
                if d.get("mesma_versao") else "")
         )
+    lines += ["", "> " + NO_SALES_CHECK]
     if getattr(items, "reference_info", ""):
         lines.append("")
         lines.append("> " + items.reference_info)

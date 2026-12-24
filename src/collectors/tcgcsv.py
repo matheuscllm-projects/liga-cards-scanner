@@ -444,7 +444,7 @@ def reserve_note(offer: LigaOffer, variant: str, ref_name: str = "", where: str 
     got = finish_words(finish)
     if (not ("unlimited" in words and "unlimited" not in got) and words - _FINISH_WORDS - {"unlimited"} == got - _FINISH_WORDS - {"unlimited"}
             and ("1st" in words) == ("1st" in got) and _finish_matches(words, finish, False)):
-        return many_finishes(words, others)
+        return many_finishes(words, others) if finish else (f"{where} não informa de qual versão é o preço", "")
     return ((f"a oferta diz {said}" if said else "a oferta está sem rótulo de acabamento")
             + f", mas o preço d{where} é da versão {finish or 'não informada'}", "")
 
@@ -514,6 +514,9 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         chosen = exact or standard or plain
     if len(chosen) == 1:
         product = chosen[0]
+        if product in exact and any(p not in exact and p.version_words(text) - {"foil", "holo"} == special
+                                    and any(all(r in s.lower() for r in run) for s in p.prices) for p in plain):
+            notes.append(f"dois produtos do TCGplayer servem para {said}")
         finish, price, note = _pick_finish(product, words, versioned)
         if note:
             notes.append(note)

@@ -184,15 +184,16 @@ def _gallery_ref(
     return found[0] if found else None
 
 
-def _drop_repeated(items: MatchResult, unproven: set[int]) -> None:
+def _drop_repeated(items: MatchResult, unproven: set[int], min_price: float) -> None:
     """A mesma carta chega uma vez por acabamento anunciado. Quando dois rotulos
     dao na MESMA versao (uns vendedores marcam "Foil", outros nada), fica so a
     oferta mais barata. Linha certa e linha a conferir nao se substituem.
     ``unproven``: id() das linhas cuja VERSAO e incerta (a ressalva da coleta nao
     conta): rotulos diferentes podem ser cartas diferentes e ficam todos. Versao
-    provada: a mesma referencia nunca da duas linhas."""
+    provada: a mesma referencia nunca da duas aprovadas. Oferta abaixo do piso nao esconde a
+    que passa dele."""
     def key_of(c: Comparison) -> tuple:
-        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1,
+        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1, c.price_liga_brl >= min_price,
                 (c.card_name, c.finish) if id(c) in unproven else None)
 
     best: dict[tuple, Comparison] = {}
@@ -247,11 +248,13 @@ def match_cards(
     resolved = resolved or {}
     def reading(o: LigaOffer) -> tuple:
         return (o.url, o.card_name, o.set_name, o.card_number, o.finish)
-    doubted = {o.url: o.note for o in liga_offers if o.url and o.note}
+    def page(o: LigaOffer) -> object:
+        return o.url or (o.card_name, o.set_name, o.card_number)
+    doubted = {page(o): o.note for o in liga_offers if o.note}
     seen: set[tuple] = set()
     for i, offer in enumerate(liga_offers):
         # a ressalva da coleta e da pagina: vale p/ toda oferta dela, mesmo lida limpa antes; repetida sai uma vez so
-        offer_note = offer.note or doubted.get(offer.url, "")
+        offer_note = offer.note or doubted.get(page(offer), "")
         if offer.price_brl <= 0:
             # Margem exige preco Liga positivo (ver calculate_margin). Pula
             # em vez de deixar a excecao abortar o pipeline inteiro.
@@ -355,7 +358,7 @@ def match_cards(
         if version_score < 1 and not pricier:   # so mais cara: a versao esta provada
             unproven.add(id(comparisons[-1]))
 
-    _drop_repeated(comparisons, unproven)
+    _drop_repeated(comparisons, unproven, min_price)
     # ordena pela margem bruta (nao a arredondada); a conferir vai no fim, na ordem da coleta
     comparisons.sort(
         key=lambda c: (c.status != "review",

@@ -200,11 +200,8 @@ def test_termo_na_tabela_ou_nos_dois_lados(term, monkeypatch):
 
 def test_planilha_sem_versao_nunca_confirma_versao():
     ref = TCGReference("Umbreon", "Prismatic Evolutions", 100.0, "https://t/1", card_number="059")
-    wrong = [(n, f) for n, f, terms in LABELS
-             if set().union(*(SAYS[t] for t in terms)) - {NORMAL} and _exact(_umbreon(f, name=n), ref)]
-    assert not wrong, f"{len(wrong)}: {wrong[:12]}"
     rows = match_cards([_umbreon(f, name=n) for n, f, _ in LABELS], [ref], 5.0)
-    assert sum(c.status != "review" for c in rows) == 1        # so a oferta que nao diz nada
+    assert rows and {c.status for c in rows} == {"review"}
 
 
 @pytest.mark.parametrize("variant", ["normal", "holofoil", "reverseHolofoil", "1stEditionHolofoil",
@@ -258,3 +255,17 @@ def test_mesma_pagina_lida_duas_vezes_a_duvida_vence(inverte, preco, rotulo, lin
     rows = _match(table, *([doubt, clean] if inverte else [clean, doubt]))
     assert [r.status for r in rows] == ["review"] * linhas
     assert all("lista de vendedores incompleta" in r.match_note and r.margin_percent is None for r in rows)
+
+
+def test_ressalva_vale_tambem_sem_url():
+    table = _set(("Umbreon", "059/131", {"Holofoil": 100.0}))
+    clean, doubt = _umbreon(), _umbreon()
+    clean.url = doubt.url = ""
+    doubt.note = "lista de vendedores incompleta"
+    assert {r.status for r in _match(table, clean, doubt)} == {"review"}
+
+
+def test_primeira_edicao_em_dois_produtos_vai_a_conferir():
+    table = _set(("Umbreon", "059/131", {"Unlimited": 50.0, "1st Edition": 60.0}), ("Umbreon (1st Edition)", "059/131", {"1st Edition": 50.0}))
+    [row] = _match(table, _umbreon("1st Edition"))
+    assert row.status == "review" and "dois produtos" in row.match_note

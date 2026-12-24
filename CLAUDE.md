@@ -81,7 +81,7 @@ Aprovado  ⇔  match exato  E  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (448 testes verificados em 2026-12-23)
+python -m pytest -q       # suíte de testes (879 testes verificados em 2026-12-24)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -235,7 +235,7 @@ barrado pelo Cloudflare). Pontos-chave:
 | `LIGA_LIVE_HEADLESS` | — | `1` = Chrome headless no modo `live` via env (mesmo aviso da flag `--headless`) |
 | `LIGA_LIVE_RESUME` | — | `1` = retoma do checkpoint no modo `live` via env (equivale a `--resume`) |
 | `LIGA_TCG_SOURCE` | `mock` | `mock` / `csv` / `tcgplayer` (tabela do dia, na versão certa; reserva pokemontcg.io) / `pokemontcg` (menor versão) / `api` (stub). O scan ao vivo já usa `tcgplayer` |
-| `LIGA_TCG_CSV` | `data/tcgplayer_prices.csv` | path — header `card_name,set_name,market_price_usd[,url]` |
+| `LIGA_TCG_CSV` | `data/tcgplayer_prices.csv` | path — header `card_name,set_name,market_price_usd[,url]`; não diz a versão, então tudo sai "A conferir" |
 | `LIGA_POKEMONTCG_CACHE_DIR` | `data/cache/pokemontcg` | path / vazio (desabilita cache) |
 
 Caminho de produção manual (você fornece só as ofertas; o preço TCG vem automático):
@@ -261,7 +261,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-448 testes (contagem verificada por `pytest -q` em 2026-12-23 —
+879 testes (contagem verificada por `pytest -q` em 2026-12-24 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -368,8 +368,8 @@ src/reporting/
   (A) "Foil" com Holofoil e Reverse na carta; (B) sem rótulo com Normal e Holofoil, ou Normal e Unlimited.
   Reverse e 1ª edição não contam no B, porque viriam ditas no rótulo; carta de um acabamento só segue limpa.
   Vale na tabela do dia e na reserva (`tcgcsv.many_finishes`).
-- **Preço que não informa a versão** (planilha `csv`, reserva de outra variante) nunca confirma versão: a
-  oferta que diz versão ou acabamento vai para "A conferir". "Mirror" vai sempre, mesmo se a tabela disser Mirror.
+- **Preço que não informa a versão** nunca confirma versão. A planilha (`LIGA_TCG_SOURCE=csv`) não tem essa
+  coluna: tudo o que vier dela vai para "A conferir", até a oferta sem rótulo (Diretor, 24/12/2026). "Mirror" vai sempre, mesmo se a tabela disser Mirror.
 - **Leitura com ressalva** (página incompleta ou sem o filtro de Inglês) vale para todas as ofertas daquela página: se uma leitura
   tem ressalva e outra não, a dúvida vence, e a oferta repetida sai uma vez só. Acabamento sem nome na tabela não confirma versão.
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
@@ -377,8 +377,9 @@ src/reporting/
   ("Prerelease" x "Prerelease Staff").
 - **Fonte reserva:** a variante do pokemontcg.io também é conferida; se não é a que a
   oferta diz, a linha vai para "A conferir".
+- **Vendas não são checadas:** o topo da entrega diz "Preço de referência sem checagem de vendas recentes".
 - **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha, e duas
-  aprovadas nunca usam a mesma referência;
+  aprovadas nunca usam a mesma referência; oferta abaixo do piso não esconde a que passa dele;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
   sem preço e a entrega avisa.

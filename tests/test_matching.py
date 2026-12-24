@@ -78,6 +78,7 @@ class TestMatchCards:
             set_name=set_,
             price_usd=usd,
             url=f"https://tcg/{name}",
+            variant="holofoil",
         )
 
     def test_exact_match_score_is_one(self):

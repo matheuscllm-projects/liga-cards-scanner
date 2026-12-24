@@ -94,7 +94,7 @@ def test_nome_diferente_casa_por_set_e_numero_mas_pede_validacao(api):
 # ── matcher ──────────────────────────────────────────────────────────────
 def test_galeria_usa_a_propria_referencia_e_nao_a_carta_comum():
     refs = [TCGReference("Pikachu", "Lost Origin", 0.2, "u1", "52"),
-            TCGReference("Pikachu", "Lost Origin Trainer Gallery", 40.0, "u2", "TG05")]
+            TCGReference("Pikachu", "Lost Origin Trainer Gallery", 40.0, "u2", "TG05", variant="holofoil")]
     out = match_cards([LigaOffer("Pikachu", "Lost Origin", 100.0, "u", card_number="TG05")],
                       refs, 5.0)
     assert (out[0].price_tcg_usd, out[0].match_score, out[0].status) == (40.0, 1.0, "approved")

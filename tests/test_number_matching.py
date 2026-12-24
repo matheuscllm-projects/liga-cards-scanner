@@ -22,7 +22,7 @@ def _offer(name="Umbreon ex", number="", price=1000.0):
 def _ref(name="Umbreon ex", number="", usd=100.0):
     return TCGReference(
         card_name=name, set_name="Prismatic Evolutions", price_usd=usd,
-        url="https://tcg/x", card_number=number,
+        url="https://tcg/x", card_number=number, variant="holofoil",
     )
 
 

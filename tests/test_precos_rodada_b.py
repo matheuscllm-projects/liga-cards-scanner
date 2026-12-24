@@ -326,10 +326,16 @@ def test_dois_rotulos_nao_reconhecidos_nao_viram_uma_linha():
 
 
 def test_mesma_versao_provada_continua_uma_linha_mesmo_com_aviso_da_coleta():
-    out = _rows(_pair((20.0, ""), (90.0, "Foil"), "lida sem o filtro de Inglês"),
+    out = _rows(_pair((60.0, ""), (90.0, "Foil"), "lida sem o filtro de Inglês"),
                 _table(("Umbreon", {"Holofoil": 50.0})))
-    assert [(c.price_liga_brl, c.match_score) for c in out] == [(20.0, 0.9)]
+    assert [(c.price_liga_brl, c.match_score) for c in out] == [(60.0, 0.9)]
     assert out.discards["mesma_versao"] == 1
+
+
+@pytest.mark.parametrize("cheap, rows", [(20.0, [(100.0, "approved"), (20.0, "rejected")]), (60.0, [(60.0, "approved")])])
+def test_oferta_abaixo_do_piso_nao_esconde_a_que_passa_dele(cheap, rows):
+    out = _rows(_pair((cheap, ""), (100.0, "Foil")), _table(("Umbreon", {"Holofoil": 50.0})))
+    assert sorted(((c.price_liga_brl, c.status) for c in out), reverse=True) == rows
 
 
 @pytest.mark.parametrize("name, finish, product", [
@@ -423,7 +429,7 @@ def _reserve(finish, variant, source="pokemontcg", name="Umbreon"):
     ("Foil", "normal", "Umbreon"), ("", "reverseHolofoil", "Umbreon"),
     ("", "1stEditionHolofoil", "Umbreon"), ("1st Edition", "unlimitedHolofoil", "Umbreon"),
     ("Master Ball", "holofoil", "Umbreon"), ("", "normal", "Umbreon (Reverse Foil)"),
-    ("", "holofoil", "Umbreon (Masterball)"), ("Foil", "", "Umbreon")])
+    ("", "holofoil", "Umbreon (Masterball)"), ("Foil", "", "Umbreon"), ("", "", "Umbreon")])
 def test_reserva_com_outro_acabamento_pede_conferencia(finish, variant, name):
     row = _reserve(finish, variant, name=name)
     assert (row.price_tcg_usd, row.match_score) == (50.0, 0.9)
@@ -435,8 +441,7 @@ def test_reserva_com_outro_acabamento_pede_conferencia(finish, variant, name):
     ("Foil", "holofoil", "pokemontcg"), ("Foil", "unlimitedHolofoil", "pokemontcg"),
     ("Reverse Foil", "reverseHolofoil", "pokemontcg"),
     ("Unlimited", "unlimitedHolofoil", "pokemontcg"),
-    ("1st Edition", "1stEditionNormal", "pokemontcg"),
-    ("", "", "")])   # planilha do usuario nao informa variante: so a oferta sem rotulo e exata
+    ("1st Edition", "1stEditionNormal", "pokemontcg")])
 def test_reserva_com_o_mesmo_acabamento_continua_exata(finish, variant, source):
     row = _reserve(finish, variant, source)
     assert (row.match_score, row.match_note) == (1.0, "")

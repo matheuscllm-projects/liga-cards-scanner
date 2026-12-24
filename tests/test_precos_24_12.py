@@ -394,11 +394,11 @@ def test_grafias_da_mesma_versao_dao_uma_linha_e_o_mesmo_preco(one, two):
 
 
 def test_versao_incerta_continua_em_linha_separada():
-    offers = [_offer("Masterball", 20.0), _offer("Master Ball", 90.0)]
+    offers = [_offer("Masterball", 60.0), _offer("Master Ball", 90.0)]
     ref = TCGReference("Umbreon", "Prismatic Evolutions", 50.0, "https://t/1", card_number="059", variant="Holofoil")
     for score, kept in ((1.0, 1), (0.9, 2)):
         got = match_cards(offers, [ref], 5.0, resolved={i: tcgcsv.Resolved(ref, score, "" if score == 1 else "x") for i in (0, 1)})
-        assert len(got) == kept and min(c.price_liga_brl for c in got) == 20.0
+        assert len(got) == kept and min(c.price_liga_brl for c in got) == 60.0
 
 
 @pytest.mark.parametrize("offer, product", [
@@ -600,7 +600,7 @@ def test_lista_que_nao_estabilizou_vai_a_conferir_e_e_relida(chrome, monkeypatch
     chrome.pages = {"A": STORE.format("60,00")}
     [first] = out = chrome.collect()
     assert "não terminou de carregar" in first.note and any("incompleta" in n for n in out.notes)
-    ref = TCGReference("A", "Prismatic Evolutions", 100.0, "https://t/1", card_number=first.card_number)
+    ref = TCGReference("A", "Prismatic Evolutions", 100.0, "https://t/1", card_number=first.card_number, variant="Holofoil")
     [row] = match_cards([first], [ref], 5.0)
     assert (row.status, row.margin_percent, row.review_reason) == ("review", None, "leitura da página incompleta")
     monkeypatch.setattr(chrome, "_scroll_until_stable", lambda self, sel: again)
@@ -643,10 +643,11 @@ def test_nome_da_carta_nao_esconde_a_versao_que_faltou(tmp_path, name):
 
 
 # ── 13. conferencia da volta unica: referencia que nao diz a versao ──────
-def test_planilha_nao_aprova_a_comum_e_a_master_ball_com_o_mesmo_preco():
+def test_planilha_nao_diz_a_versao_e_nunca_aprova():
     ref = TCGReference("Umbreon", "Prismatic Evolutions", 50.0, "https://t/1", card_number="059")
     rows = match_cards([_offer("", 60.0), _offer("Master Ball", 90.0)], [ref], 5.0)
-    assert [(c.price_liga_brl, c.status) for c in rows] == [(60.0, "approved"), (90.0, "review")] and "planilha" in rows[1].match_note
+    assert [(c.price_liga_brl, c.status) for c in rows] == [(60.0, "review"), (90.0, "review")]
+    assert all("planilha" in c.match_note and c.margin_percent is None for c in rows)
 
 
 @pytest.mark.parametrize("name, finish", [("Umbreon", "MirrorFoil"), ("Umbreon", "Mirror"), ("Umbreon (Mirror Foil)", ""), ("Umbreon", "")])

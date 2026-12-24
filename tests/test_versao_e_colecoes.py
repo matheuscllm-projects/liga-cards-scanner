@@ -264,7 +264,8 @@ def test_dois_rotulos_da_mesma_versao_viram_uma_linha():
     res = resolve_offers(offers, FakeSource({23821: UMBREON}))
     out = match_cards(offers, [], 5.0, resolved=res.by_offer)
     assert [c.price_liga_brl for c in out] == [2500.0] and out.discards["mesma_versao"] == 2
-    assert "repetidas da mesma versão, mais caras: 2" in build_markdown(out, 5.0)
+    assert "repetidas da mesma versão, iguais ou mais caras: 2" in build_markdown(out, 5.0)
+    assert build_markdown(out, 5.0).count("Preço de referência sem checagem de vendas recentes") == 1
 
 
 def test_linha_certa_nao_some_atras_da_que_pede_conferencia():

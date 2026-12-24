@@ -74,7 +74,7 @@ _WORD_ALIASES = {"pokeball": "poke ball", "masterball": "master ball",
                  "reverso": "reverse", "holofoil": "holo", "edition": "", "edicao": "",
                  "pattern": "", "padrao": "", "card": "", "carta": "", "de": "", "da": "",
                  "sombra": "shadowless", "erro": "error", "misprint": "error",
-                 "extra": "", "normal": "", "holografica": "holo"}
+                 "extra": "", "normal": "", "holografica": "holo", "mirror": ""}
 
 
 # Qualificador do TCGplayer que diz "outra versao da mesma carta" (as demais, como
@@ -345,12 +345,19 @@ def _offer_label(offer: LigaOffer) -> tuple[set[str], str, str]:
             " ".join(filter(None, [f"({named})", offer.finish])))
 
 
+def _says_mirror(name: str, finish: str = "") -> bool:
+    """"Mirror" nao tem significado documentado na Liga: nao escolhe produto, so pede conferencia."""
+    return "mirror" in normalize_text(" ".join([*split_name(name)[1], finish])).split()
+
+
 def reserve_note(offer: LigaOffer, variant: str) -> str:
     """Ressalva da fonte reserva (pokemontcg.io), que da um preco so por carta: a
     variante dele ("reverseHolofoil") e a que a oferta diz? "" = e."""
     words, _, said = _offer_label(offer)
     if odd_words(offer.card_name, normalize_card_number(offer.card_number)) - words:
         return f"a oferta diz {offer.card_name}, e a fonte reserva não separa essa versão"
+    if _says_mirror(offer.card_name, offer.finish):
+        return "a oferta diz Mirror, e a fonte reserva não separa essa versão"
     finish = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", variant)   # "1stEdition" -> "1st Edition"
     got = finish_words(finish) - {"unlimited"}
     if (words - _FINISH_WORDS - {"unlimited"} == got - _FINISH_WORDS
@@ -446,6 +453,8 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append("a versão na tabela é " + " ".join(product.qualifiers) + ", e a oferta não diz")
     elif only_offer:
         notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
+    if _says_mirror(offer.card_name, offer.finish) and not _says_mirror(product.name, finish):
+        notes.append("a oferta diz Mirror, e a versão na tabela não")
 
     # Trava contra referencia inflada: compara com TODAS as versoes da carta.
     floor = min((p.cheapest() for p in same if p.cheapest()), default=price)

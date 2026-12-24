@@ -583,8 +583,9 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
   carta de nome igual ao da estampa ("Poké Ball") não pega o preço dela; vendedor visível
   sem idioma não prova que o filtro de Inglês funcionou.
   Quarta leva (24/12): qualificador de um lado só ("Red Cheeks", "Prize Pack", "Delta
-  Species"...) vai para "validar", exceto arte, número e nome; "Mirror" também; carta sem
-  EN+NM só é "sem oferta" se o filtro trouxe linha nova em inglês, senão conta como não lida.
+  Species"...) vai para "validar", exceto arte, número e nome; "Mirror" também, sem mudar a
+  escolha do produto; carta sem EN+NM só é "sem oferta" se o filtro trouxe linha nova visível, só em
+  inglês, com condição, sem leilão nem outro produto; senão conta como não lida.
   Regressões em `tests/test_precos_rodada_b.py` e `tests/test_precos_24_12.py`.
 
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da

@@ -513,8 +513,16 @@ def en_rows_complete(first_html: str, html: str) -> bool:
 
 
 def _en_row_ids(html: str) -> set[str]:
-    return {str(s["id"]) for s in _soup(html).select("div.store[id]")
-            if any("ingl" in (i.get("title") or "").lower() for i in s.select("div.lang img"))}
+    """Linhas que provam que o filtro trouxe ofertas: visiveis, so em ingles, com a condicao
+    lida, que nao sejam leilao nem outro produto."""
+    ids = set()
+    for store in _soup(html).select("div.store[id]"):
+        if "display:none" in (store.get("style") or "").replace(" ", "").lower():
+            continue
+        if any(o.is_en and o.condition and not o.auction and not o.other_product
+               for o in parse_seller_offers(str(store), {})):
+            ids.add(str(store["id"]))
+    return ids
 
 
 def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:

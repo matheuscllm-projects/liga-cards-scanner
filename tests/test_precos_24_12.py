@@ -90,6 +90,18 @@ def test_professor_do_nome_continua_exato_e_numero_de_outra_carta_nao():
 @pytest.mark.parametrize("name, finish", [("Umbreon", "Mirror"), ("Umbreon", "Mirror Foil"), ("Umbreon (Mirror)", "")])
 def test_mirror_pede_conferencia(name, finish):
     assert _review(name, "Umbreon", finish)
+    assert tcgcsv.reserve_note(_umbreon(finish, name=name), "holofoil")
+
+
+@pytest.mark.parametrize("name, finish, price", [
+    ("Umbreon", "Master Ball Mirror", 80.0), ("Umbreon", "Master Ball Mirror Foil", 80.0), ("Umbreon", "Mirror Masterball", 80.0),
+    ("Umbreon (Master Ball Mirror Foil)", "", 80.0), ("Umbreon (Master Ball Pattern)", "Mirror", 80.0), ("Umbreon", "Poke Ball Mirror", 30.0),
+    ("Umbreon", "Mirror", 10.0), ("Umbreon", "Mirror Foil", 10.0), ("Umbreon (Mirror)", "", 10.0)])
+def test_mirror_nao_muda_a_escolha_do_produto(name, finish, price):
+    table = _table(("Umbreon", {"Holofoil": 10.0}), ("Umbreon (Master Ball Pattern)", {"Holofoil": 80.0}),
+                   ("Umbreon (Poke Ball Pattern)", {"Holofoil": 30.0}))
+    got = _one(_umbreon(finish, name=name), table)
+    assert got.ref.price_usd == price and got.score < 1 and "Mirror" in got.note
 
 
 # ── 2. rotulos diferentes na mesma URL nao viram uma linha ───────────────
@@ -129,6 +141,15 @@ PT, SP = _row(1, "Português", hidden=True), _row(2, cond="SP")
     (PT, PT + SP, True), (PT + SP, PT + SP + _row(3, cond="MP"), True), (_row(4), _row(4), True)])
 def test_sem_prova_de_que_a_lista_acabou_e_incompleta(first, after, done):
     assert liga_live.en_rows_complete(first, after) is done
+
+
+@pytest.mark.parametrize("row", [
+    _row(8, cond="SP", hidden=True), _row(8, cond=""), _row(8, cond="SP", extra='<div class="extras">Leilão</div>'),
+    _row(8, cond="SP", extra='<div class="extras" title="Assinada"></div>')], ids=["oculta", "sem condição", "leilão", "outro produto"])
+def test_linha_nova_que_nao_prova_que_o_filtro_trouxe_o_resto(row):
+    assert not liga_live._en_row_ids(row)
+    assert not liga_live.en_rows_complete(PT, PT + row)
+    assert liga_live.en_rows_complete(PT, PT + row + SP) is bool(liga_live.parse_seller_offers(row, {})[0].condition)
 
 
 def test_leilao_e_outro_produto_sem_condicao_nao_deixam_a_carta_incompleta():

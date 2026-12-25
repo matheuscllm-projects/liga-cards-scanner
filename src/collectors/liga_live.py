@@ -65,12 +65,14 @@ import logging
 import re
 import time
 import urllib.parse
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from src.collectors.liga_pokemon import MAX_OFFER_AGE_HOURS, LigaOffer, status_path
 from src.collectors.set_catalog import BY_CODE, CATALOG, find_by_name
+from src.collectors.tcgcsv import finish_key
 from src.matching.normalization import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -480,15 +482,54 @@ def parse_seller_offers(
 
 def en_filter_applied(html: str) -> bool:
     """O filtro Ingles pegou? Quando pega, a Liga ESCONDE (display:none) os
-    vendedores de outros idiomas; vendedor visivel sem Ingles = as linhas ainda
-    nao chegaram, e "nao tem oferta EN" seria conclusao falsa."""
+    vendedores de outros idiomas; vendedor visivel sem Ingles, ou sem idioma
+    nenhum = as linhas ainda nao chegaram, e "nao tem oferta EN" seria conclusao
+    falsa."""
     for store in _soup(html).select("div.store"):
         if "display:none" in (store.get("style") or "").replace(" ", "").lower():
             continue
         titles = [(i.get("title") or "").lower() for i in store.select("div.lang img")]
-        if titles and not any("ingl" in t for t in titles):
+        if not any("ingl" in t for t in titles):
             return False
     return True
+
+
+def _en_nm(html: str) -> list[SellerOffer]:
+    return [o for o in parse_seller_offers(html, {})
+            if o.is_en and o.is_nm and not o.auction and not o.other_product]
+
+
+def en_rows_complete(first_html: str, html: str) -> bool:
+    """As linhas da Liga chegaram inteiras depois do filtro? Nao, se um vendedor
+    EN+NM que ja estava na pagina sumiu, ou se ha vendedor EN ainda sem a condicao:
+    "nao tem oferta EN" seria conclusao falsa. Sem nenhuma oferta EN+NM, a unica prova
+    de que o filtro trouxe o resto e uma linha em ingles que a primeira pagina nao tinha."""
+    if any(o.is_en and not o.condition and not o.auction and not o.other_product
+           for o in parse_seller_offers(html, {})):
+        return False
+    # por loja e tambem por acabamento: a Master Ball da loja pode sumir e a comum dela ficar
+    before, now = (Counter(k for o in _en_nm(page) for k in ([o.seller, (o.seller, finish_key("", o.finish))] if o.finish else [o.seller]))
+                   for page in (first_html, html))
+    if before - now:
+        return False
+    # nova = nem o id nem a loja com o mesmo acabamento, em ingles ou sem idioma lido, estavam la
+    old = _rows(first_html)
+    ids = {i for i, _, _ in old}
+    sellers = {(o.seller, finish_key("", o.finish)) for _, o, _ in old if o.seller and (o.is_en or not o.languages)}
+    return bool(now) or any(proof and i and i not in ids and (o.seller, finish_key("", o.finish)) not in sellers
+                            for i, o, proof in _rows(html))
+
+
+def _rows(html: str) -> list[tuple[str, SellerOffer, bool]]:
+    """(id ou "", oferta, serve de prova de que o filtro trouxe ofertas?) de cada linha. Serve a
+    visivel, so em ingles, com a condicao lida, que nao seja leilao nem outro produto."""
+    out = []
+    for store in _soup(html).select("div.store"):
+        shown = "display:none" not in (store.get("style") or "").replace(" ", "").lower()
+        o = parse_seller_offers(str(store), {})[0]
+        out.append((str(store.get("id") or ""), o, shown and o.is_en and bool(o.condition)
+                    and not o.auction and not o.other_product))
+    return out
 
 
 def pick_buy_offer(offers: list[SellerOffer]) -> SellerOffer | None:
@@ -722,7 +763,8 @@ class ScanState:
 
     Estrutura: {"sets": {"PRE": {"cards": {url: {"status": ..., "offers": [{...}]}}}}}
     status: "ok" | "sem_oferta_en_nm" | "abaixo_piso" (definitivos) ou um dos
-    RETRY_STATUSES (carta NAO lida: o --resume tenta de novo).
+    RETRY_STATUSES (carta NAO lida: o --resume tenta de novo). "filtro_en_ausente"
+    ou "lista_incompleta" com ofertas = lida so em parte: a oferta sai com aviso e a carta e relida.
 
     O resume so vale p/ a coleta em andamento: checkpoint de outro piso ou de
     coleta ja terminada recomeca do zero, e carta lida ha mais de
@@ -735,12 +777,16 @@ class ScanState:
         "cf_block": "bloqueio do Cloudflare",
         "preco_nao_decodificado": "preço ilegível",
         "filtro_en_ausente": "filtro de idioma Inglês não funcionou",
+        "lista_incompleta": "lista de vendedores que não terminou de carregar",
     }
+
+    # Regra de leitura e de versão: checkpoint de outra regra não é retomado nem exportado.
+    RULE = "r16"
 
     def __init__(self, path: Path = DEFAULT_STATE_PATH, resume: bool = False,
                  min_price: float | None = None):
         self.path = Path(path)
-        self.data: dict = {"version": 1, "created": datetime.now().isoformat(),
+        self.data: dict = {"version": 1, "rule": self.RULE, "created": datetime.now().isoformat(),
                            "min_price": min_price, "sets": {}}
         if resume and self.path.exists():
             try:
@@ -748,9 +794,11 @@ class ScanState:
                 reason = self._why_not_resume(data, min_price)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 logger.warning("Checkpoint ilegivel (%s); comecando do zero.", exc)
+                self._set_aside()
                 return
             if reason:
                 logger.warning("Checkpoint ignorado (%s): coleta nova, do zero.", reason)
+                self._set_aside()
                 return
             self.data = data
             self.data["finished"] = False
@@ -759,6 +807,13 @@ class ScanState:
             if stale:
                 logger.warning("%d carta(s) lidas ha mais de %.0fh serao lidas de "
                                "novo (preco velho).", stale, MAX_OFFER_AGE_HOURS)
+
+    def _set_aside(self):
+        """O checkpoint recusado fica guardado com outro nome: o save() da coleta nova não o apaga.
+        Se não der para renomear, o erro sobe (melhor parar que gravar por cima)."""
+        old = self.path.with_name(f"{self.path.stem}_anterior_{datetime.now():%Y%m%d_%H%M%S_%f}{self.path.suffix}")
+        self.path.replace(old)
+        logger.warning("O checkpoint anterior foi guardado como %s.", old.name)
 
     def _drop_stale(self) -> int:
         stale = 0
@@ -772,6 +827,8 @@ class ScanState:
 
     @classmethod
     def _why_not_resume(cls, data: dict, min_price: float | None) -> str:
+        if data.get("rule") != cls.RULE:
+            return "gravado por outra regra de versão; refaça a leitura"
         if min_price is not None and data.get("min_price") not in (None, min_price):
             return "piso de preco diferente"
         entries = [e for s in data["sets"].values() for e in s["cards"].values()]
@@ -790,13 +847,35 @@ class ScanState:
         return entry is not None and entry["status"] not in self.RETRY_STATUSES
 
     def mark(self, ed_code: str, url: str, status: str,
-             offer: LigaOffer | list[LigaOffer] | None = None, unreadable: int = 0):
+             offer: LigaOffer | list[LigaOffer] | None = None, unreadable: int = 0,
+             seen: list[str] | None = None):
+        """``seen``: rotulos EN+NM da pagina, antes do piso (sem ele, os das ofertas gravadas)."""
+        old = self.cards(ed_code).get(url)
+        before = (old.get("offers") or ([old["offer"]] if old.get("offer") else [])) if old else []
+        if not offer and before and (status in self.RETRY_STATUSES or (
+                status == "sem_oferta_en_nm" and old["status"] in self.RETRY_STATUSES)):
+            # releitura que falhou, ou que nao achou o que ja tinha sido lido, nao apaga a
+            # oferta: segue com a data e o aviso dela, e o proximo --resume tenta de novo
+            logger.warning("%s: a releitura nao trouxe oferta (%s); mantida a anterior.",
+                           url, self.RETRY_STATUSES.get(status, "nenhuma EN+NM na página"))
+            if status in ("sem_oferta_en_nm", *PARTIAL_NOTES):   # leu a pagina, e a oferta nao estava la
+                old["missed"] = True
+                self.save()
+            return
         entry: dict = {"status": status, "ts": datetime.now().isoformat()}
         if unreadable:   # ofertas EN+NM ilegiveis ao lado da escolhida
             entry["unreadable"] = unreadable
         if offer:
             entry["offers"] = [asdict(o) for o in
                                (offer if isinstance(offer, list) else [offer])]
+            if old and old["status"] in self.RETRY_STATUSES:
+                # so valem as ofertas de agora; a versao que faltou vira aviso, sem preco: mesmo a
+                # leitura dada como inteira pode ter parado antes de todas as linhas carregarem
+                name = entry["offers"][0]["card_name"]
+                now = {finish_key(name, f) for f in (seen if seen is not None else [o["finish"] for o in entry["offers"]])}
+                earlier = [o.get("finish", "") for o in before] + old.get("gone", [])
+                if gone := [f for f in dict.fromkeys(earlier) if finish_key(name, f) not in now]:
+                    entry["gone"] = gone
         self.cards(ed_code)[url] = entry
         self.save()
 
@@ -830,6 +909,9 @@ class ScanState:
         out = OfferList()
         read_at: list[str] = []
         maybe_cheaper: list[str] = []
+        unfiltered: list[str] = []
+        cut: list[str] = []
+        gone: list[str] = []
         unread: dict[str, int] = {}
         for code, set_entry in self.data["sets"].items():
             if ed_codes is not None and code not in ed_codes:
@@ -839,18 +921,46 @@ class ScanState:
                 found = entry.get("offers") or ([entry["offer"]] if entry.get("offer") else [])
                 if found:
                     o = found[0]
-                    out.extend(LigaOffer(**x) for x in found)
+                    # pelo status, e nao na coleta: vale p/ checkpoint antigo
+                    note = PARTIAL_NOTES.get(entry["status"], "")
+                    if entry.get("missed"):
+                        note = f"{note}; {_missed_note(entry['ts'])}"
+                    out.extend(LigaOffer(**{**x, "note": note}) for x in found)
                     read_at.append(entry["ts"])
+                    card = f"{o['card_name']} {o.get('card_number', '')}".strip()
+                    gone += [f"{finish or 'sem rótulo'} de {card}" for finish in entry.get("gone", [])]
                     if entry.get("unreadable"):
-                        maybe_cheaper.append(
-                            f"{o['card_name']} {o.get('card_number', '')}".strip())
-                if entry["status"] in self.RETRY_STATUSES:
+                        maybe_cheaper.append(card)
+                if found and entry["status"] == "filtro_en_ausente":
+                    unfiltered.append(card)
+                elif found and entry["status"] == "lista_incompleta":
+                    cut.append(card)
+                elif entry["status"] in self.RETRY_STATUSES:
                     unread[entry["status"]] = unread.get(entry["status"], 0) + 1
         if unread:
             detail = ", ".join(f"{n} por {self.RETRY_STATUSES[s]}"
                                for s, n in sorted(unread.items()))
             out.notes.append(f"{sum(unread.values())} carta(s) da Liga NÃO foram lidas "
                              f"({detail}). Rode de novo com --resume para tentar só elas.")
+        if unfiltered:
+            more = len(unfiltered) - 10
+            out.notes.append(
+                f"{len(unfiltered)} carta(s) lidas sem o filtro de Inglês; pode haver "
+                f"oferta mais barata que a mostrada: {', '.join(unfiltered[:10])}"
+                + (f" e mais {more}" if more > 0 else "")
+                + ". Rode de novo com --resume para reler só elas.")
+        if cut:
+            more = len(cut) - 10
+            out.notes.append(
+                f"{len(cut)} carta(s) com a lista de vendedores incompleta; pode haver "
+                f"oferta mais barata ou outra versão: {', '.join(cut[:10])}"
+                + (f" e mais {more}" if more > 0 else "")
+                + ". Rode de novo com --resume para reler só elas.")
+        if gone:
+            more = len(gone) - 10
+            out.notes.append(
+                f"{len(gone)} versão(ões) da leitura anterior não apareceram na última e ficaram fora da "
+                f"tabela; confira no site: {', '.join(gone[:10])}" + (f" e mais {more}." if more > 0 else "."))
         if maybe_cheaper:
             shown = ", ".join(maybe_cheaper[:10])
             more = len(maybe_cheaper) - 10
@@ -860,6 +970,17 @@ class ScanState:
                 + (f" e mais {more}." if more > 0 else "."))
         out.oldest_price_at = min(read_at, default=self.data.get("created"))
         return out
+
+
+# Acompanha a oferta ate a tabela e a manda p/ "A conferir".
+UNFILTERED_NOTE = "carta lida sem o filtro de Inglês; pode haver oferta mais barata"
+PARTIAL_NOTES = {
+    "filtro_en_ausente": UNFILTERED_NOTE,
+    "lista_incompleta": "a lista de vendedores não terminou de carregar; pode haver oferta mais barata ou outra versão"}
+
+
+def _missed_note(ts: str) -> str:
+    return f"vista em {ts[:16].replace('T', ' ')}, não apareceu na última leitura; confira se ainda existe"
 
 
 class OfferList(list):
@@ -944,11 +1065,17 @@ def find_code_by_name(name: str, edition_names: dict[str, str]) -> str | None:
     se for um unico: "Mega Evolution" tambem aparece em promos."""
     info = find_by_name(name)
     wanted = {normalize_text(n) for n in ((info.name, *info.aliases) if info else (name,))}
+    # "Base" tambem aparece em "Base Set 2": nome maior de outra colecao nao serve
+    others = {normalize_text(n) for s in CATALOG for n in (s.name, *s.aliases)} - wanted
+    longer = [n for n in others if any(f" {w} " in f" {n} " for w in wanted)]
     exact = [c for c, text in edition_names.items() if normalize_text(text) in wanted]
     if len(exact) == 1:
         return exact[0]
+    if "base" in wanted:   # generico demais ("Scarlet & Violet Base Set"): so nome inteiro
+        return None
     loose = [c for c, text in edition_names.items()
-             if "promo" not in normalize_text(text) and any(f" {w} " in f" {normalize_text(text)} " for w in wanted)]
+             if "promo" not in normalize_text(text) and any(f" {w} " in f" {normalize_text(text)} " for w in wanted)
+             and not any(f" {n} " in f" {normalize_text(text)} " for n in longer)]
     return loose[0] if len(loose) == 1 else None
 
 
@@ -1101,6 +1228,7 @@ def collect_live(
 
                 offer: list[LigaOffer] = []
                 undecoded: list[SellerOffer] = []
+                seen: list[str] = []
                 status = "falha"
                 err_hits = 0   # falhas genericas (2 tentativas)
                 cf_hits = 0    # bloqueios de CF (CF_CARD_RETRIES c/ cooldown)
@@ -1122,16 +1250,26 @@ def collect_live(
                                 "pagina da carta veio sem nenhum vendedor")
                         # Filtro 'Ingles' OBRIGATORIO: surfa as ofertas EN
                         # (AJAX) que o load inicial nao traz.
+                        had_stores = _soup(first_html).select_one("div.store") is not None
+
+                        def filter_applied(html: str) -> bool:
+                            # Tinha vendedores e ficou sem nenhum: o AJAX nao
+                            # trouxe as linhas, e isso nao prova "sem oferta EN".
+                            return (en_filter_applied(html)
+                                    and en_rows_complete(first_html, html)
+                                    and not (had_stores and _soup(html).select_one(
+                                        "div.store") is None))
+
                         en_filter_ok = session.apply_en_filter()
-                        session._scroll_until_stable("div.store")
+                        scrolled = session._scroll_until_stable("div.store")
                         card_html = session.page.content()
                         for _ in range(EN_FILTER_EXTRA_WAITS):
-                            if not en_filter_ok or en_filter_applied(card_html):
+                            if not en_filter_ok or (scrolled and filter_applied(card_html)):
                                 break
                             time.sleep(EN_FILTER_WAIT_S)   # AJAX lento
-                            session._scroll_until_stable("div.store")
+                            scrolled = session._scroll_until_stable("div.store")
                             card_html = session.page.content()
-                        en_filter_ok = en_filter_ok and en_filter_applied(card_html)
+                        en_filter_ok = en_filter_ok and filter_applied(card_html)
                         # Linhas AJAX usam preco anti-scraping → decoder.
                         class_map: dict[str, str] = {}
                         if "price-with-image" in card_html:
@@ -1140,6 +1278,8 @@ def collect_live(
                             )
                         seller_offers = parse_seller_offers(card_html, class_map)
                         best = pick_buy_offer(seller_offers)
+                        seen = [o.finish for o in seller_offers
+                                if o.is_en and o.is_nm and not o.auction and not o.other_product]
                         undecoded = [
                             o for o in seller_offers
                             if o.is_en and o.is_nm and o.price_brl is None
@@ -1158,6 +1298,8 @@ def collect_live(
                                     "nao inventado.",
                                     i, len(cards), card.name, card.number, len(undecoded),
                                 )
+                            elif not scrolled:
+                                status = "lista_incompleta"
                             else:
                                 status = "sem_oferta_en_nm"
                                 logger.info(
@@ -1175,7 +1317,10 @@ def collect_live(
                                 card_number=card.number,
                                 finish=o.finish,
                             ) for o in pick_buy_offers(seller_offers, min_price)]
-                            status = "ok"
+                            # sem o filtro so vieram ~16 vendedores: a oferta vale,
+                            # mas pode haver outra mais barata -> aviso e releitura
+                            status = ("filtro_en_ausente" if not en_filter_ok
+                                      else "ok" if scrolled else "lista_incompleta")
                             logger.info(
                                 "[%d/%d] %s (#%s): EN+NM R$ %.2f (%s)",
                                 i, len(cards), card.name, card.number,
@@ -1229,7 +1374,7 @@ def collect_live(
                 else:
                     consecutive_cf = 0
                 state.mark(ed_code, card.url, status, offer,
-                           unreadable=len(undecoded) if status == "ok" else 0)
+                           unreadable=len(undecoded) if offer else 0, seen=seen)
                 if delay_between_cards_s:
                     time.sleep(delay_between_cards_s)
 
@@ -1287,12 +1432,12 @@ def write_offers_csv(offers: list[LigaOffer], path: Path = DEFAULT_CSV_PATH) -> 
         writer = csv.writer(fp)
         writer.writerow(
             ["card_name", "set_name", "price_brl", "url", "condition", "seller", "card_number",
-             "finish"]
+             "finish", "note"]
         )
         for o in offers:
             writer.writerow(
                 [o.card_name, o.set_name, f"{o.price_brl:.2f}", o.url,
-                 o.condition, o.seller, o.card_number, o.finish]
+                 o.condition, o.seller, o.card_number, o.finish, o.note]
             )
     status_path(path).write_text(json.dumps({
         "oldest_price_at": (getattr(offers, "oldest_price_at", None)

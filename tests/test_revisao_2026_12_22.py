@@ -94,7 +94,7 @@ def test_nome_diferente_casa_por_set_e_numero_mas_pede_validacao(api):
 # ── matcher ──────────────────────────────────────────────────────────────
 def test_galeria_usa_a_propria_referencia_e_nao_a_carta_comum():
     refs = [TCGReference("Pikachu", "Lost Origin", 0.2, "u1", "52"),
-            TCGReference("Pikachu", "Lost Origin Trainer Gallery", 40.0, "u2", "TG05")]
+            TCGReference("Pikachu", "Lost Origin Trainer Gallery", 40.0, "u2", "TG05", variant="holofoil")]
     out = match_cards([LigaOffer("Pikachu", "Lost Origin", 100.0, "u", card_number="TG05")],
                       refs, 5.0)
     assert (out[0].price_tcg_usd, out[0].match_score, out[0].status) == (40.0, 1.0, "approved")
@@ -185,7 +185,7 @@ class _FakeChrome:
     def apply_en_filter(self):
         return self.en_filter
 
-    def _scroll_until_stable(self, sel): pass
+    def _scroll_until_stable(self, sel): return True
     def recycle(self): pass
     def close(self): pass
 
@@ -237,13 +237,14 @@ def test_resume_nao_mistura_ofertas_de_outro_set(tmp_path):
     assert [o.card_name for o in st.offers({"PRE": ""})] == ["Y"]
 
 
-def test_pagina_vazia_ou_sem_filtro_en_nao_vira_sem_oferta(chrome):
+def test_pagina_vazia_ou_sem_filtro_en_nao_vira_sem_oferta(chrome, monkeypatch):
     chrome.pages = {"A": "<html></html>"}
     assert "NÃO foram lidas" in chrome.collect().notes[0]
-    # com o filtro valendo, a Liga esconde quem nao e Ingles (fixture real)
+    # com o filtro valendo, a Liga esconde quem nao e Ingles (fixture real); sem linha nova, nada prova que acabou
+    monkeypatch.setattr(liga_live, "EN_FILTER_WAIT_S", 0)
     chrome.pages = {"A": STORE.format("60,00").replace("Inglês", "Português").replace(
         'class="store"', 'class="store" style="display:none"')}
-    assert chrome.collect().notes == []            # so PT, com filtro: conclusao valida
+    assert "NÃO foram lidas" in chrome.collect().notes[0]
     chrome.en_filter = False
     assert "filtro de idioma" in chrome.collect().notes[0]
 

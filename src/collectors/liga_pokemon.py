@@ -13,9 +13,10 @@ Modos suportados:
   urllib puro nunca vai funcionar. Use ``live`` (browser real) ou ``csv``.
 
 Formato esperado do CSV (header obrigatorio):
-    card_name,set_name,price_brl,url[,condition,seller,card_number,finish]
+    card_name,set_name,price_brl,url[,condition,seller,card_number,finish,note]
 
-`condition`, `seller`, `card_number` e `finish` opcionais. Linhas em branco e
+`condition`, `seller`, `card_number`, `finish` e `note` opcionais (`note` = ressalva
+da coleta: a linha sai em "A conferir"). Linhas em branco e
 linhas iniciadas por ``#`` sao ignoradas. Precos invalidos sao puladas
 com aviso no logger, sem matar o pipeline.
 
@@ -55,6 +56,7 @@ class LigaOffer:
     seller: str = ""
     card_number: str = ""  # numero da carta no set (ex. "156"); melhora o match
     finish: str = ""       # rotulo "Extra" do vendedor ("Foil", "Master Ball")
+    note: str = ""         # ressalva da coleta: a linha vai p/ conferir, nunca p/ o verde
 
 
 def fetch_offers(
@@ -203,6 +205,7 @@ def _load_csv(path: Path) -> list[LigaOffer]:
                     seller=(row.get("seller") or "").strip(),
                     card_number=(row.get("card_number") or "").strip(),
                     finish=(row.get("finish") or "").strip(),
+                    note=(row.get("note") or "").strip(),
                 )
             )
     return offers

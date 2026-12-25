@@ -236,7 +236,7 @@ data/asc_ref.json
 data/refs_*.json
 
 # Live collector runtime artifacts (checkpoint + block evidence)
-data/liga_live_state.json*
+data/liga_live_state*
 data/debug/
 
 # PowerShell runner artifacts

@@ -175,7 +175,7 @@ CATALOG: tuple[SetInfo, ...] = (
     _official("B2", "Base Set 2", 605),
     _official("FO", "Fossil", 630),
     _official("JU", "Jungle", 635),
-    _official("BS", "Base", 604),
+    _official("BS", "Base", 604, aliases=["Base Set"]),
 )
 
 BY_CODE = {s.code: s for s in CATALOG if s.code}

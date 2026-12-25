@@ -67,7 +67,7 @@ aprovados ordenados por maior margem:
 ```
 Margem venda % = ((TCG_BRL − Liga_BRL) / TCG_BRL) × 100   (BRUTA, sobre a venda, sem taxas)
 ROI aquisição % = ((TCG_BRL − Liga_BRL) / Liga_BRL) × 100   (só informativo: nunca filtra, classifica nem ordena)
-Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
+Aprovado  ⇔  match exato  E  preço_liga ≥ R$50  E  margem ≥ 30%
 ```
 
 > **Margem é BRUTA e sobre a VENDA** (decisão do dono, 2026-11-24; corte 30 inalterado, agora sobre a venda; compra ou ref ≤ 0 → `None`): só a diferença de preço entre os dois produtos. O scanner
@@ -81,7 +81,7 @@ Aprovado  ⇔  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (317 testes verificados em 2026-12-22)
+python -m pytest -q       # suíte de testes (1061 testes verificados em 2026-12-25)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -104,6 +104,8 @@ Flags do `collect_liga_live.py` (verificadas no argparse):
 - `--headless` — Chrome invisível (AVISO: o Cloudflare costuma barrar headless;
   o padrão headful é o que funciona).
 - `--csv PATH` — onde salvar o CSV de ofertas (default `data/liga_offers.csv`).
+- `--state PATH` — arquivo da retomada (default `data/liga_live_state.json`). Com `--csv` e
+  `--state` numa pasta própria, uma coleta de teste não mexe na retomada nem na planilha da anterior.
 - `--no-report` — só coleta e salva o CSV; não roda o relatório TCG no final.
 
 Windows (PC do operador): `01_setup.ps1` → `02_scan_liga.ps1` → `03_scan_real.ps1`
@@ -149,9 +151,9 @@ Desde 2026-07-02 a entrega é o **formato padrão da frota** (espelho do
 
 1. **🟢 Aprovados (match exato)** — margem em **negrito**:
    `| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |`
-2. **⚠️ Aprovados com match fuzzy (validar manualmente)** — mesmas colunas + `Match` (score); o caveat fica no título da seção (padrão MYP), não numa coluna Nota.
-3. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
-4. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
+2. **❌ Reprovados (margem < 30% ou preço < R$50)** — mesmas colunas + `Match`; garante o invariante da frota de mostrar **TODAS** as linhas comparadas (não amostra curada).
+3. **⚠️ A conferir (fora do cálculo de arbitragem)** — `match_score` < 1: status `review`, margem, ROI e Dif em `—`, fora do ranking e dos totais; os dois preços, os dois links e o motivo ficam (`review_reason`: só mais cara que outra versão da carta; "Foil" ou sem rótulo com mais de um acabamento possível; carta, versão ou acabamento incerto; leitura incompleta), com a conta por motivo no topo da lista. Regra do dono (24/12/2026): "Na dúvida, excluir a oferta do cálculo de arbitragem." No XLSX, aba própria.
+4. **❔ Sem preço de referência** (no fim da tabela, só quando houver) — oferta real sem margem calculável: `n/d`, nunca zero.
 
 - **Carta** = nome **+ número**, SEM `#` (ex. `Umbreon ex 161`, estilo MYP). O número vem de `Comparison.card_number`; sem número, só o nome; não duplica se já está no nome.
 - **Dif** = lucro bruto em R$ (`TCG R$ − Liga R$`).
@@ -212,7 +214,8 @@ barrado pelo Cloudflare). Pontos-chave:
   (`avgp-minprc`/`avgp-maxprc`); se o máximo < R$50 a página da carta nem
   é visitada.
 - **Infinite scroll** (listagem e vendedores): rola até a contagem de
-  elementos estabilizar por 3 rodadas.
+  elementos estabilizar por 3 rodadas. Se a lista de vendedores não estabiliza, a carta fica
+  `lista_incompleta`: a oferta sai em "A conferir" e o `--resume` lê a carta de novo.
 - **Recycle**: o Chrome é fechado/reaberto a cada ~40 páginas de carta
   (sessões longas degradam — lição do protótipo).
 - **Checkpoint**: progresso em `data/liga_live_state.json`; `--resume`
@@ -227,12 +230,12 @@ barrado pelo Cloudflare). Pontos-chave:
 |---|---|---|
 | `LIGA_USD_BRL_RATE` | `5.20` | float / `auto` (cotação ao vivo AwesomeAPI, fallback 5.20) |
 | `LIGA_OFFERS_SOURCE` | `mock` | `mock` / `csv` / `live` (coleta ao vivo) / `http` (stub) |
-| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish]`; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
+| `LIGA_OFFERS_CSV` | `data/liga_offers.csv` | path — header `card_name,set_name,price_brl,url[,condition,seller,card_number,finish,note]`; `note` = ressalva da coleta, leva a linha para "A conferir"; linha com `condition` explícita ≠ `NM` (match EXATO) é pulada com aviso (invariante NM-only; coluna ausente/vazia = NM) |
 | `LIGA_SETS` | — | códigos de set p/ `live` via env (ex. `PRE,SSP`); a CLI `collect_liga_live.py` é o caminho preferido |
 | `LIGA_LIVE_HEADLESS` | — | `1` = Chrome headless no modo `live` via env (mesmo aviso da flag `--headless`) |
 | `LIGA_LIVE_RESUME` | — | `1` = retoma do checkpoint no modo `live` via env (equivale a `--resume`) |
 | `LIGA_TCG_SOURCE` | `mock` | `mock` / `csv` / `tcgplayer` (tabela do dia, na versão certa; reserva pokemontcg.io) / `pokemontcg` (menor versão) / `api` (stub). O scan ao vivo já usa `tcgplayer` |
-| `LIGA_TCG_CSV` | `data/tcgplayer_prices.csv` | path — header `card_name,set_name,market_price_usd[,url]` |
+| `LIGA_TCG_CSV` | `data/tcgplayer_prices.csv` | path — header `card_name,set_name,market_price_usd[,url]`; não diz a versão, então tudo sai "A conferir" |
 | `LIGA_POKEMONTCG_CACHE_DIR` | `data/cache/pokemontcg` | path / vazio (desabilita cache) |
 
 Caminho de produção manual (você fornece só as ofertas; o preço TCG vem automático):
@@ -258,7 +261,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-317 testes (contagem verificada por `pytest -q` em 2026-12-22 —
+1061 testes (contagem verificada por `pytest -q` em 2026-12-25 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -353,11 +356,41 @@ src/reporting/
 - **Como escolhe:** coleção + número + nome acham a carta; o campo "Extra" do vendedor
   (coluna `finish` do CSV) escolhe a versão. Sem "Extra" = versão comum. "Extra" que não
   dá para entender = a versão **mais barata**.
-- **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "validar",
+- **Trava:** versão mais cara que a mais barata da mesma carta vai sempre para "A conferir",
   com o motivo ao lado. O verde nunca depende só do rótulo.
-  Também vai para "validar" quando o rótulo não combina com o preço achado ou outra
-  versão está sem preço no dia.
-- **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha;
+  Também vai para "A conferir" quando o rótulo não combina com o preço achado ou outra
+  versão ou acabamento possível está sem preço no dia.
+- **Rótulo que não diz a versão** ("Pattern", "Padrão", "Edition" ou "Card" sozinhos, "Sombra" sem "Sem",
+  "Mirror") ou que se contradiz ("Non-Foil Foil", "Normal Foil"): "A conferir", na tabela do dia e na
+  reserva. Só "Sem Sombra" inteiro é Shadowless. Termo novo no código exige dizer o que ele significa em
+  `tests/test_varredura_versoes.py` (`LIGA_VARREDURA=completa` cruza todos os pares com todas as tabelas).
+- **Mais de um acabamento possível** vai para "A conferir", mesmo valendo o mais barato (dono, 24/12/2026):
+  (A) "Foil" com Holofoil e Reverse na carta; (B) sem rótulo com Normal e Holofoil, ou Normal e Unlimited.
+  Reverse e 1ª edição não contam no B, porque viriam ditas no rótulo; carta de um acabamento só segue limpa.
+  Vale na tabela do dia e na reserva (`tcgcsv.many_finishes`).
+- **Preço que não informa a versão** nunca confirma versão. A planilha (`LIGA_TCG_SOURCE=csv`) não tem essa
+  coluna: tudo o que vier dela vai para "A conferir", até a oferta sem rótulo (Diretor, 24/12/2026). "Mirror" vai sempre, mesmo se a tabela disser Mirror.
+- **Leitura com ressalva** (página incompleta ou sem o filtro de Inglês) vale para todas as ofertas daquela página: se uma leitura
+  tem ressalva e outra não, a dúvida vence, e a oferta repetida sai uma vez só. Acabamento sem nome na tabela não confirma versão.
+- **Palavra que sobra = conferir (r15, 25/12/2026):** oferta e produto são comparados pela função comum
+  (`palavra_que_sobra.py`, igual em todos os scanners; não editar aqui). Arte ou raridade só no produto é neutra
+  quando o número é único na coleção (número da oferta = número do produto; a Liga não dá o total); no anúncio,
+  "Rare/Common/Uncommon" são neutras quando o número bate e as demais só com número único. Versões da mesma carta
+  valem sem parênteses; ano de um lado só, sexo (Nidoran) e acabamento contraditório no nome vão a conferir.
+  "Ghetsis" e outros desenhados só são neutros em Professor's Research e Boss's Orders.
+- **Versão especial sem preço (r16, Diretor, 25/12/2026):** carta comum ao lado de outra versão dela com algum preço
+  faltando no dia vai a conferir ("existe versão especial sem preço para comparar"), como em COMC e CardTrader.
+  "Normal Forme" (Deoxys) é nome de carta, não acabamento; o rótulo "Normal" não aceita preço de Holofoil.
+- **Checkpoint:** leva a regra de versão (`ScanState.RULE`); de outra regra não é retomado nem exportado, e fica
+  guardado como `liga_live_state_anterior_*`. Mudou a regra de leitura ou versão: suba `RULE`.
+- **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
+  Master Ball, carimbada etc. Nem uma versão especial recebe o preço de outra
+  ("Prerelease" x "Prerelease Staff").
+- **Fonte reserva:** a variante do pokemontcg.io também é conferida; se não é a que a
+  oferta diz, a linha vai para "A conferir".
+- **Vendas não são checadas:** o topo da entrega diz "Preço de referência sem checagem de vendas recentes".
+- **Uma linha por versão:** a oferta mais barata de cada versão da carta vira linha, e duas
+  aprovadas nunca usam a mesma referência; oferta abaixo do piso não esconde a que passa dele;
   versão especial só entra a partir do piso.
 - **Coleção trocada:** se a maioria dos nomes não bate com os números, essas cartas ficam
   sem preço e a entrega avisa.
@@ -564,6 +597,28 @@ item aponta pra ela (fonte única, sem cópia).
 
 Histórico condensado (mais recente primeiro; detalhes normativos nas seções próprias):
 
+- **2026-12-23 (erros de preço)** — carta comum não recebe mais o preço de Master Ball
+  quando só ela está na tabela (`n/d`); acabamento concorrente sem preço e Reverse/Foil
+  contra Normal vão para "validar"; carta lida sem o filtro de Inglês sai com aviso no
+  topo e o `--resume` relê; "Base" não abre mais Base Set 2. Depois da revisão: versão
+  dita no nome da oferta ("Umbreon (Masterball)") acha o produto certo; o acabamento é
+  conferido também na versão especial; oferta lida sem o filtro de Inglês vai para
+  "validar" (coluna `note` do CSV); página que o filtro deixou vazia é relida; "Base" só
+  casa com o nome inteiro. Terceira leva: o aviso da coleta não junta mais versões
+  diferentes numa linha só; acabamento dito no nome ("(Reverse Foil)") vale como rótulo;
+  carta de nome igual ao da estampa ("Poké Ball") não pega o preço dela; vendedor visível
+  sem idioma não prova que o filtro de Inglês funcionou.
+  Quarta leva (24/12): qualificador de um lado só ("Red Cheeks", "Prize Pack", "Delta
+  Species"...) vai para "validar", exceto arte, número e nome; "Mirror" também, sem mudar a
+  escolha do produto; carta sem EN+NM só é "sem oferta" se o filtro trouxe linha nova visível, só em
+  inglês, com condição, sem leilão nem outro produto; senão conta como não lida. Linha que já
+  estava na página, com o mesmo id ou em inglês da mesma loja, não é nova. Quando a releitura traz
+  oferta, só ela vale: a versão que faltou vira aviso no topo, sem preço nem linha na tabela.
+  "Non-Foil" só vale acabamento não holográfico. Rótulo e qualificador
+  têm uma separação de palavras só (`tcgcsv.label_words`), e `version_label` diz se duas ofertas
+  são da mesma versão. Versão especial diferente não dá preço em nenhum dos sentidos.
+  Regressões em `tests/test_precos_rodada_b.py` e `tests/test_precos_24_12.py`.
+
 - **2026-12-22 (versão certa e mais coleções)** — referência passou a ser a versão da
   oferta (Master Ball, Reverse, 1ª edição...) pela tabela do tcgcsv.com, com
   pokemontcg.io de reserva; de 27 para 129 coleções; alarme de coleção nova na Liga e no
@@ -606,6 +661,12 @@ Histórico condensado (mais recente primeiro; detalhes normativos nas seções p
 - PRs #15 e #16 mergeados (histórico); `main` funcional, CI verde.
 
 Pendências vivas:
+
+- **Medir o caso B na amostra real** ("sem rótulo, mais de um acabamento possível"), com pelo menos 10 cartas.
+  Se ela provar que oferta sem rótulo é mesmo a comum, afrouxar só o B em `tcgcsv.many_finishes`, com essa
+  prova. No catálogo guardado, o B tira cerca de um terço das ofertas sem rótulo; o A, 16% das "Foil".
+- **"Reverse Foil" contra produto "(Reverse Holofoil)"** vai para "A conferir" só pela grafia: perde
+  oportunidade, não aprova errado (revisão de 24/12/2026, deixado para depois).
 
 - **Conferir ao vivo no PC (a nuvem não abre a Liga nem as tabelas de preço):**
   - códigos de coleção sem `seen_live` em `set_catalog.py` (são os códigos oficiais das

@@ -297,7 +297,7 @@ class TestApiKeyHeader:
             assert "X-Api-Key" not in headers, f"blank={blank!r} nao deveria virar header"
 
     def test_api_key_header_present_and_clean(self, monkeypatch):
-        monkeypatch.setenv("POKEMONTCG_API_KEY", "my-secret-key-1234")
+        monkeypatch.setenv("POKEMONTCG_API_KEY", "my-secret-key-1234")  # gitleaks:allow (valor inventado)
         headers = _build_headers("ua/1.0")
         assert headers["X-Api-Key"] == "my-secret-key-1234"
 

@@ -99,7 +99,12 @@ def main() -> int:
     )
     parser.add_argument(
         "--resume", action="store_true",
-        help="retoma do checkpoint (data/liga_live_state.json) em vez de recomecar",
+        help="retoma do checkpoint (ver --state) em vez de recomecar",
+    )
+    parser.add_argument(
+        "--state", type=Path, default=DEFAULT_STATE_PATH,
+        help=f"arquivo da retomada (default {DEFAULT_STATE_PATH}); com outro caminho, "
+             "a coleta nao mexe na retomada de uma coleta interrompida",
     )
     parser.add_argument(
         "--headless", action="store_true",
@@ -123,7 +128,7 @@ def main() -> int:
 
     print(f"Sets: {', '.join(n if c.startswith('?') else f'{c} ({n})' for c, n in sets.items())}")
     print("O Chrome vai abrir numa janela visivel — NAO FECHE a janela.")
-    print(f"Checkpoint: {DEFAULT_STATE_PATH} (use --resume se o scan cair)")
+    print(f"Checkpoint: {args.state} (use --resume se o scan cair)")
 
     try:
         offers = collect_live(
@@ -132,6 +137,7 @@ def main() -> int:
             max_cards_per_set=args.max_cards,
             headless=args.headless,
             resume=args.resume,
+            state_path=args.state,
         )
     except (LigaBlockedError, LigaDomChangedError) as exc:
         print(f"\nFALHA HONESTA: {exc}", file=sys.stderr)

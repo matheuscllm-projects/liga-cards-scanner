@@ -161,7 +161,7 @@ class TestPokemontcgMode:
             return None if name == "Missing" else type(
                 "R", (), dict(
                     card_name=name, set_name=set_, card_number="1",
-                    price_usd=5.0, url="", variant="normal",
+                    price_usd=5.0, url="", variant="normal", variants=(),
                 ),
             )()
 

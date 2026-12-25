@@ -56,11 +56,12 @@ python src/main.py
   em TODA linha):
   - 🟢 **Aprovados (match exato)** —
     `| # | Margem venda % | ROI aquisição % | Liga R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |`
-  - ⚠️ **Aprovados com match fuzzy (validar manualmente)** — mesmas colunas
-    + `Match` (score)
   - ❌ **Reprovados** (margem < mínima ou preço < piso) — mesmas colunas +
     `Match`; garante que TODAS as linhas comparadas aparecem (nunca amostra
     curada)
+  - ⚠️ **A conferir (fora do cálculo de arbitragem)** — versão, edição ou
+    leitura incerta: sem margem, ROI nem diferença, fora do ranking e dos
+    totais; `Match` traz o motivo, e o topo da lista conta por motivo
 
 ## 3. Regras invioláveis (frota)
 

@@ -20,6 +20,10 @@ from src.collectors.liga_live import (
 def main() -> int:
     state = ScanState(DEFAULT_STATE_PATH)
     state.data = json.loads(Path(DEFAULT_STATE_PATH).read_text(encoding="utf-8"))
+    if state.data.get("rule") != ScanState.RULE:
+        print("Checkpoint gravado por outra regra de versão: refaça a leitura. Nada exportado, "
+              "e o checkpoint fica como está.", file=sys.stderr)
+        return 1
     offers = state.offers()   # traz junto os avisos do que nao foi lido
     if not offers:
         print("Nenhuma oferta 'ok' no checkpoint — nada exportado.", file=sys.stderr)

@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import difflib
 import logging
+import re
 from dataclasses import dataclass
 
 from src.collectors.liga_pokemon import LigaOffer
+from src.collectors.tcgcsv import FOIL_MANY, PLAIN_MANY, reserve_note
 from src.collectors.tcgplayer import TCGReference
 from src.matching.normalization import (
     normalize_card_name,
@@ -40,11 +42,18 @@ NAME_WEIGHT = 0.7
 SET_WEIGHT = 0.3
 # Score do match por nome quando AMBOS os lados tem numero e eles divergem:
 # a ref e de OUTRA versao do mesmo nome (regular vs SIR) — margem pode estar
-# inflada/deflacionada. < 1.0 manda a linha pro bucket "validar manualmente".
+# inflada/deflacionada. < 1.0 manda a linha pro bucket "A conferir".
 CROSS_NUMBER_SCORE = 0.8
 # Mesmo set e mesmo numero, nome escrito diferente: e a mesma carta, mas o nome
-# pede conferencia — bucket "validar manualmente".
+# pede conferencia — bucket "A conferir".
 SET_NUMBER_SCORE = 0.9
+
+
+# Motivos da lista "A conferir", na ordem do resumo.
+PRICIER = "versão mais cara que a mais barata da carta"
+UNCERTAIN = "carta, versão ou acabamento incerto"
+PARTIAL_READ = "leitura da página incompleta"
+REASONS = (PRICIER, FOIL_MANY, PLAIN_MANY, UNCERTAIN, PARTIAL_READ)
 
 
 class MatchResult(list):
@@ -67,7 +76,7 @@ class Comparison:
     price_liga_brl: float
     price_tcg_usd: float
     price_tcg_brl: float
-    margin_percent: float
+    margin_percent: float | None  # None = a conferir: fora do calculo de arbitragem
     exchange_rate: float
     liga_url: str
     tcg_url: str
@@ -79,6 +88,7 @@ class Comparison:
     variant: str = ""       # versao do preco de referencia ("Reverse Holofoil")
     price_source: str = ""  # "tcgcsv" | "pokemontcg" | ""
     match_note: str = ""    # por que a linha pede conferencia
+    review_reason: str = "" # um de REASONS; "" = linha certa
 
 
 # Palavras que mudam a CARTA, nao a grafia: Pikachu, Pikachu V e Pikachu VMAX
@@ -140,7 +150,7 @@ def _find_best_fuzzy(
     best_score = 0.0
     for cand_key, ref in refs:
         # Nome parecido + numero diferente = OUTRA carta ("Charizard 4" x
-        # "Charizard ex 125"): nao serve de referencia nem p/ "validar".
+        # "Charizard ex 125"): nao serve de referencia nem p/ "A conferir".
         ref_number = normalize_card_number(ref.card_number)
         if offer_number and ref_number and offer_number != ref_number:
             continue
@@ -174,21 +184,26 @@ def _gallery_ref(
     return found[0] if found else None
 
 
-def _drop_repeated(items: MatchResult) -> None:
+def _drop_repeated(items: MatchResult, unproven: set[int], min_price: float) -> None:
     """A mesma carta chega uma vez por acabamento anunciado. Quando dois rotulos
     dao na MESMA versao (uns vendedores marcam "Foil", outros nada), fica so a
-    oferta mais barata. Linha certa e linha a conferir nao se substituem."""
+    oferta mais barata. Linha certa e linha a conferir nao se substituem.
+    ``unproven``: id() das linhas cuja VERSAO e incerta (a ressalva da coleta nao
+    conta): rotulos diferentes podem ser cartas diferentes e ficam todos. Versao
+    provada: a mesma referencia nunca da duas aprovadas. Oferta abaixo do piso nao esconde a
+    que passa dele."""
     def key_of(c: Comparison) -> tuple:
-        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1)
+        return (c.liga_url, c.card_number, c.tcg_url, c.variant, c.match_score < 1, c.price_liga_brl >= min_price,
+                (c.card_name, c.finish) if id(c) in unproven else None)
 
     best: dict[tuple, Comparison] = {}
     for c in items:
         key = key_of(c)
         if c.liga_url and (key not in best or c.price_liga_brl < best[key].price_liga_brl):
             best[key] = c
-    labels: dict[str, set[str]] = {}
+    labels: dict[str, set[tuple[str, str]]] = {}
     for c in items:
-        labels.setdefault(c.liga_url, set()).add(c.finish)
+        labels.setdefault(c.liga_url, set()).add((c.card_name, c.finish))
     kept = [c for c in items if len(labels[c.liga_url]) == 1 or not c.liga_url
             or best[key_of(c)] is c]
     items.discards["mesma_versao"] += len(items) - len(kept)
@@ -229,8 +244,17 @@ def match_cards(
     }
 
     comparisons = MatchResult()
+    unproven: set[int] = set()
     resolved = resolved or {}
+    def reading(o: LigaOffer) -> tuple:
+        return (o.url, o.card_name, o.set_name, o.card_number, o.finish)
+    def page(o: LigaOffer) -> object:
+        return o.url or (o.card_name, o.set_name, o.card_number)
+    doubted = {page(o): o.note for o in liga_offers if o.note}
+    seen: set[tuple] = set()
     for i, offer in enumerate(liga_offers):
+        # a ressalva da coleta e da pagina: vale p/ toda oferta dela, mesmo lida limpa antes; repetida sai uma vez so
+        offer_note = offer.note or doubted.get(page(offer), "")
         if offer.price_brl <= 0:
             # Margem exige preco Liga positivo (ver calculate_margin). Pula
             # em vez de deixar a excecao abortar o pipeline inteiro.
@@ -241,16 +265,20 @@ def match_cards(
             )
             comparisons.discards["sem_preco_liga"] += 1
             continue
+        if offer.url and (*reading(offer), offer.price_brl) in seen:
+            comparisons.discards["mesma_versao"] += 1
+            continue
+        seen.add((*reading(offer), offer.price_brl))
         offer_key = _normalized_key(offer.card_name, offer.set_name)
         score = 1.0
         ref = None
-        note = ""
+        note = many = ""
         if i in resolved:
             if resolved[i] is None:
                 comparisons.discards["sem_match"] += 1
                 comparisons.unpriced.append(offer)
                 continue
-            ref, score, note = resolved[i].ref, resolved[i].score, resolved[i].note
+            ref, score, note, many = resolved[i].ref, resolved[i].score, resolved[i].note, resolved[i].many
         offer_number = getattr(offer, "card_number", "")
         offer_number_norm = normalize_card_number(offer_number)
         if ref is None and offer_number_norm:
@@ -280,6 +308,18 @@ def match_cards(
                 comparisons.unpriced.append(offer)
                 continue
 
+        if i not in resolved:   # um preco so por carta: ele e da versao que a oferta diz?
+            note, many = reserve_note(offer, ref.variant, ref.card_name,
+                                      "a fonte reserva" if ref.source == "pokemontcg" else "a planilha de preços", ref.variants)
+            many = many if score == 1 else ""
+            if note:
+                score = min(score, SET_NUMBER_SCORE)
+        version_score = score
+        pricier = i in resolved and resolved[i].pricier
+        if offer_note:   # ressalva da coleta: a linha pede conferencia
+            score = min(score, SET_NUMBER_SCORE)
+            note = "; ".join(filter(None, [note, offer_note]))
+
         price_tcg_brl = convert_usd_to_brl(ref.price_usd, exchange_rate)
         margin = calculate_margin(offer.price_brl, price_tcg_brl)
         if margin is None:  # ref <= 0: sem preco de referencia utilizavel
@@ -288,6 +328,8 @@ def match_cards(
             comparisons.discards["sem_referencia_valida"] += 1
             comparisons.unpriced.append(offer)
             continue
+        # na duvida, a oferta sai do calculo de arbitragem: sem margem, ROI nem aprovacao (dono, 24/12/2026)
+        review = score < 1
         approved = is_approved(offer.price_brl, margin, min_price, min_margin)
         comparisons.append(
             Comparison(
@@ -296,12 +338,12 @@ def match_cards(
                 price_liga_brl=offer.price_brl,
                 price_tcg_usd=ref.price_usd,
                 price_tcg_brl=price_tcg_brl,
-                margin_percent=round(margin, 2),
-                roi_percent=round(calculate_roi(offer.price_brl, price_tcg_brl), 2),
+                margin_percent=None if review else round(margin, 2),
+                roi_percent=None if review else round(calculate_roi(offer.price_brl, price_tcg_brl), 2),
                 exchange_rate=exchange_rate,
                 liga_url=offer.url,
                 tcg_url=ref.url,
-                status="approved" if approved else "rejected",
+                status="review" if review else "approved" if approved else "rejected",
                 match_score=round(score, 3),
                 # Numero da carta: prefere o da oferta Liga; cai pro da ref TCG.
                 card_number=offer_number or getattr(ref, "card_number", ""),
@@ -309,12 +351,17 @@ def match_cards(
                 variant=ref.variant,
                 price_source=ref.source,
                 match_note=note,
+                review_reason=("" if not review else UNCERTAIN if version_score < 1 and not (pricier or many)
+                               else PARTIAL_READ if offer_note else many or PRICIER),
             )
         )
+        if version_score < 1 and not pricier:   # so mais cara: a versao esta provada
+            unproven.add(id(comparisons[-1]))
 
-    _drop_repeated(comparisons)
-    # ordena pela margem bruta (nao a arredondada)
+    _drop_repeated(comparisons, unproven, min_price)
+    # ordena pela margem bruta (nao a arredondada); a conferir vai no fim, na ordem da coleta
     comparisons.sort(
-        key=lambda c: calculate_margin(c.price_liga_brl, c.price_tcg_brl),
+        key=lambda c: (c.status != "review",
+                       0 if c.status == "review" else calculate_margin(c.price_liga_brl, c.price_tcg_brl)),
         reverse=True)
     return comparisons

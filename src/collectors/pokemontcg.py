@@ -93,6 +93,7 @@ class PokemonTCGResult:
     price_usd: float
     url: str
     variant: str
+    variants: tuple[str, ...] = ()   # todos os acabamentos da carta, com ou sem preco
 
 
 def fetch_price(
@@ -145,7 +146,7 @@ def fetch_price(
     if not cards and card_number:
         # Nome escrito diferente (acento, simbolo, traducao): set + numero ainda
         # identificam UMA carta. So vale com o set exato; como o nome diverge, o
-        # matcher manda a linha pro bucket "validar manualmente".
+        # matcher manda a linha pro bucket "A conferir".
         found = _search(f'set.name:"{set_name}" number:"{card_number}"')
         cards = [c for c in found or [] if _same_set(c, set_name)]
     if not cards:
@@ -162,6 +163,7 @@ def fetch_price(
         price_usd=chosen_price,
         url=(chosen.get("tcgplayer") or {}).get("url", ""),
         variant=chosen_variant,
+        variants=tuple((chosen.get("tcgplayer") or {}).get("prices") or {}),
     )
 
 

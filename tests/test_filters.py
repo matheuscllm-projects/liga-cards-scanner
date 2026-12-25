@@ -17,6 +17,7 @@ def _make_pair(price_liga: float, price_usd: float, name: str = "Card"):
             set_name="Set",
             price_usd=price_usd,
             url=f"https://tcg/{name}",
+            variant="holofoil",
         ),
     )
 

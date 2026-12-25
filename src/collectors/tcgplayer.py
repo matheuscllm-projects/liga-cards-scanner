@@ -51,6 +51,7 @@ class TCGReference:
     card_number: str = ""  # numero no set (quando a fonte informa)
     variant: str = ""      # versao/acabamento do preco ("Reverse Holofoil")
     source: str = ""       # de onde saiu ("tcgcsv", "pokemontcg")
+    variants: tuple[str, ...] = ()   # todos os acabamentos da carta na fonte reserva
 
 
 def fetch_reference_prices(
@@ -129,6 +130,7 @@ def _load_pokemontcg(queries: list[tuple]) -> list[TCGReference]:
                 card_number=result.card_number,
                 variant=result.variant,
                 source="pokemontcg",
+                variants=result.variants,
             )
         )
     return refs

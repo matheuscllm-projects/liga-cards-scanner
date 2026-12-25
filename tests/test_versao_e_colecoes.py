@@ -75,7 +75,7 @@ def _umbreon(finish="", number="059", name="Umbreon"):
 # ── versao certa ─────────────────────────────────────────────────────────
 @pytest.mark.parametrize("finish, usd, score, variant", [
     ("", 2.0, 1.0, "Holofoil"),
-    ("Foil", 2.0, 1.0, "Holofoil"),
+    ("Foil", 2.0, 0.9, "Holofoil"),          # pode ser a Reverse
     ("Reverse Foil", 3.0, 0.9, "Reverse Holofoil"),
     ("Master Ball", 80.0, 0.9, "Master Ball Pattern · Holofoil"),
     ("Foil + Masterball", 80.0, 0.9, "Master Ball Pattern · Holofoil"),
@@ -252,7 +252,7 @@ def test_da_pagina_ate_a_tabela(chrome, monkeypatch, tmp_path, capsys):
     items = main_module.run()
     text = capsys.readouterr().out
     # a comum tem margem, mas custa menos que o piso de R$50
-    assert {c.finish: c.status for c in items} == {"Master Ball": "approved", "": "rejected"}
+    assert {c.finish: c.status for c in items} == {"Master Ball": "review", "": "rejected"}
     assert "Umbreon 1 [Master Ball]" in text and "confira o acabamento" in text
     assert "## 🟢 Aprovados (match exato)\n\n> Nenhum" in text      # vai p/ validar
     assert "tabela diária de 22/12/2026" in text
@@ -264,7 +264,8 @@ def test_dois_rotulos_da_mesma_versao_viram_uma_linha():
     res = resolve_offers(offers, FakeSource({23821: UMBREON}))
     out = match_cards(offers, [], 5.0, resolved=res.by_offer)
     assert [c.price_liga_brl for c in out] == [2500.0] and out.discards["mesma_versao"] == 2
-    assert "repetidas da mesma versão, mais caras: 2" in build_markdown(out, 5.0)
+    assert "repetidas da mesma versão, iguais ou mais caras: 2" in build_markdown(out, 5.0)
+    assert build_markdown(out, 5.0).count("Preço de referência sem checagem de vendas recentes") == 1
 
 
 def test_linha_certa_nao_some_atras_da_que_pede_conferencia():

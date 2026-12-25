@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 HEADER_FILL = "FF003366"
 APPROVED_FILL = "FFDCEFDC"
 REJECTED_FILL = "FFFCE4E4"
+REVIEW_FILL = "FFFFF4CC"
 
 HUMAN_LABELS = {
     "card_name": "Card",
@@ -30,6 +31,7 @@ HUMAN_LABELS = {
     "variant": "Versao da referencia",
     "price_source": "Fonte do preco",
     "match_note": "Conferir",
+    "review_reason": "Motivo",
 }
 
 CURRENCY_BRL_COLS = {"price_liga_brl", "price_tcg_brl"}
@@ -43,23 +45,28 @@ def write_xlsx(items: list["Comparison"], path: Path) -> None:
     linhas tingidas por status. Importa openpyxl tardiamente para nao
     pesar nos modos que so usam CSV/JSON."""
     from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.title = "Deals"
+    _fill_sheet(wb.active, [c for c in items if c.status != "review"])
+    if review := [c for c in items if c.status == "review"]:   # fora do calculo: aba propria, sem margem
+        _fill_sheet(wb.create_sheet("A conferir"), review)
+    wb.save(path)
+
+
+def _fill_sheet(ws, items: list["Comparison"]) -> None:
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Deals"
-
     if not items:
         ws.cell(row=1, column=1, value="Nenhum match")
-        wb.save(path)
         return
 
     fields = list(asdict(items[0]).keys())
     header_fill = PatternFill("solid", fgColor=HEADER_FILL)
     header_font = Font(bold=True, color="FFFFFFFF")
-    approved_fill = PatternFill("solid", fgColor=APPROVED_FILL)
-    rejected_fill = PatternFill("solid", fgColor=REJECTED_FILL)
+    fills = {status: PatternFill("solid", fgColor=color) for status, color in
+             (("approved", APPROVED_FILL), ("rejected", REJECTED_FILL), ("review", REVIEW_FILL))}
 
     for col_idx, key in enumerate(fields, start=1):
         cell = ws.cell(row=1, column=col_idx, value=HUMAN_LABELS.get(key, key))
@@ -69,7 +76,7 @@ def write_xlsx(items: list["Comparison"], path: Path) -> None:
 
     for row_idx, item in enumerate(items, start=2):
         row = asdict(item)
-        fill = approved_fill if row.get("status") == "approved" else rejected_fill
+        fill = fills[row["status"]]
         for col_idx, key in enumerate(fields, start=1):
             value = row[key]
             cell = ws.cell(row=row_idx, column=col_idx, value=value)
@@ -95,4 +102,3 @@ def write_xlsx(items: list["Comparison"], path: Path) -> None:
 
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
-    wb.save(path)

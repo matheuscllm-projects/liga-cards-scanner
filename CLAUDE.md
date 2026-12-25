@@ -81,7 +81,7 @@ Aprovado  ⇔  match exato  E  preço_liga ≥ R$50  E  margem ≥ 30%
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q       # suíte de testes (879 testes verificados em 2026-12-24)
+python -m pytest -q       # suíte de testes (1028 testes verificados em 2026-12-25)
 python src/main.py        # roda o scanner (default: tudo mock, sem internet)
                           # -> reports/report_<timestamp>.{json,csv,xlsx}
 
@@ -261,7 +261,7 @@ Os CSVs reais (`liga_offers.csv`, `tcgplayer_prices.csv`) estão no
 python -m pytest -q    # pytest.ini na raiz (testpaths=tests, pythonpath=.)
 ```
 
-879 testes (contagem verificada por `pytest -q` em 2026-12-24 —
+1028 testes (contagem verificada por `pytest -q` em 2026-12-25 —
 se divergir, o número real vence). Suíte offline: os testes exercitam
 parsers/helpers puros; o browser é importado lazy e nunca é lançado.
 
@@ -372,6 +372,14 @@ src/reporting/
   coluna: tudo o que vier dela vai para "A conferir", até a oferta sem rótulo (Diretor, 24/12/2026). "Mirror" vai sempre, mesmo se a tabela disser Mirror.
 - **Leitura com ressalva** (página incompleta ou sem o filtro de Inglês) vale para todas as ofertas daquela página: se uma leitura
   tem ressalva e outra não, a dúvida vence, e a oferta repetida sai uma vez só. Acabamento sem nome na tabela não confirma versão.
+- **Palavra que sobra = conferir (r15, 25/12/2026):** oferta e produto são comparados pela função comum
+  (`palavra_que_sobra.py`, igual em todos os scanners; não editar aqui). Arte ou raridade só no produto é neutra
+  quando o número é único na coleção (número da oferta = número do produto; a Liga não dá o total); no anúncio,
+  "Rare/Common/Uncommon" são neutras quando o número bate e as demais só com número único. Versões da mesma carta
+  valem sem parênteses; ano de um lado só, sexo (Nidoran) e acabamento contraditório no nome vão a conferir.
+  "Ghetsis" e outros desenhados só são neutros em Professor's Research e Boss's Orders.
+- **Checkpoint:** leva a regra de versão (`ScanState.RULE`); de outra regra não é retomado nem exportado, e fica
+  guardado como `liga_live_state_anterior_*`. Mudou a regra de leitura ou versão: suba `RULE`.
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de
   Master Ball, carimbada etc. Nem uma versão especial recebe o preço de outra
   ("Prerelease" x "Prerelease Staff").

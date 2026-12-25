@@ -378,6 +378,9 @@ src/reporting/
   "Rare/Common/Uncommon" são neutras quando o número bate e as demais só com número único. Versões da mesma carta
   valem sem parênteses; ano de um lado só, sexo (Nidoran) e acabamento contraditório no nome vão a conferir.
   "Ghetsis" e outros desenhados só são neutros em Professor's Research e Boss's Orders.
+- **Versão especial sem preço (r16, Diretor, 25/12/2026):** carta comum ao lado de outra versão dela com algum preço
+  faltando no dia vai a conferir ("existe versão especial sem preço para comparar"), como em COMC e CardTrader.
+  "Normal Forme" (Deoxys) é nome de carta, não acabamento; o rótulo "Normal" não aceita preço de Holofoil.
 - **Checkpoint:** leva a regra de versão (`ScanState.RULE`); de outra regra não é retomado nem exportado, e fica
   guardado como `liga_live_state_anterior_*`. Mudou a regra de leitura ou versão: suba `RULE`.
 - **Só a versão especial na tabela:** carta comum fica `n/d`; nunca recebe o preço de

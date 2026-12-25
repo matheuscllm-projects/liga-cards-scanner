@@ -781,7 +781,7 @@ class ScanState:
     }
 
     # Regra de leitura e de versão: checkpoint de outra regra não é retomado nem exportado.
-    RULE = "r15"
+    RULE = "r16"
 
     def __init__(self, path: Path = DEFAULT_STATE_PATH, resume: bool = False,
                  min_price: float | None = None):

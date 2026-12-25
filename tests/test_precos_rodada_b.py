@@ -118,11 +118,11 @@ def test_outra_versao_especial_com_acabamento_sem_preco(offer):
 
 
 @pytest.mark.parametrize("finish", ["", "Foil"])
-def test_oferta_comum_nao_depende_da_versao_especial_sem_preco(finish):
+def test_oferta_comum_ao_lado_de_versao_especial_sem_preco_vai_a_conferir(finish):   # r16 (Diretor, 25/12/2026); antes saia limpa
     got = _one(_umbreon(finish), _table(
         ("Umbreon", {"Holofoil": 5.0}),
         ("Umbreon (Poke Ball Pattern)", {"Normal": None, "Reverse Holofoil": 60.0})))
-    assert (got.ref.price_usd, got.score) == (5.0, 1.0)
+    assert (got.ref.price_usd, got.score) == (5.0, 0.9)
 
 
 @pytest.mark.parametrize("subs", [

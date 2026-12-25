@@ -780,10 +780,13 @@ class ScanState:
         "lista_incompleta": "lista de vendedores que não terminou de carregar",
     }
 
+    # Regra de leitura e de versão: checkpoint de outra regra não é retomado nem exportado.
+    RULE = "r15"
+
     def __init__(self, path: Path = DEFAULT_STATE_PATH, resume: bool = False,
                  min_price: float | None = None):
         self.path = Path(path)
-        self.data: dict = {"version": 1, "created": datetime.now().isoformat(),
+        self.data: dict = {"version": 1, "rule": self.RULE, "created": datetime.now().isoformat(),
                            "min_price": min_price, "sets": {}}
         if resume and self.path.exists():
             try:
@@ -791,9 +794,11 @@ class ScanState:
                 reason = self._why_not_resume(data, min_price)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 logger.warning("Checkpoint ilegivel (%s); comecando do zero.", exc)
+                self._set_aside()
                 return
             if reason:
                 logger.warning("Checkpoint ignorado (%s): coleta nova, do zero.", reason)
+                self._set_aside()
                 return
             self.data = data
             self.data["finished"] = False
@@ -802,6 +807,13 @@ class ScanState:
             if stale:
                 logger.warning("%d carta(s) lidas ha mais de %.0fh serao lidas de "
                                "novo (preco velho).", stale, MAX_OFFER_AGE_HOURS)
+
+    def _set_aside(self):
+        """O checkpoint recusado fica guardado com outro nome: o save() da coleta nova não o apaga.
+        Se não der para renomear, o erro sobe (melhor parar que gravar por cima)."""
+        old = self.path.with_name(f"{self.path.stem}_anterior_{datetime.now():%Y%m%d_%H%M%S_%f}{self.path.suffix}")
+        self.path.replace(old)
+        logger.warning("O checkpoint anterior foi guardado como %s.", old.name)
 
     def _drop_stale(self) -> int:
         stale = 0
@@ -815,6 +827,8 @@ class ScanState:
 
     @classmethod
     def _why_not_resume(cls, data: dict, min_price: float | None) -> str:
+        if data.get("rule") != cls.RULE:
+            return "gravado por outra regra de versão; refaça a leitura"
         if min_price is not None and data.get("min_price") not in (None, min_price):
             return "piso de preco diferente"
         entries = [e for s in data["sets"].values() for e in s["cards"].values()]

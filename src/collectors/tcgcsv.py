@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from palavra_que_sobra import ART, finishes, leftover, words as common_words
 from src.collectors import set_catalog
 from src.collectors.liga_pokemon import LigaOffer
 from src.collectors.tcgplayer import TCGReference
@@ -59,9 +60,20 @@ def _name_key(name: str) -> str:
     return "".join(w for w in s.replace("&", " ").split() if w not in {"and", "e"})
 
 
+# "Nidoran♀", "Nidoran (F)" e "Nidoran F" são a mesma carta; o sexo faz parte do nome.
+_SEX = ((re.compile(r"\s*(?:♀|\(\s*[Ff]\s*\))"), " F"), (re.compile(r"\s*(?:♂|\(\s*[Mm]\s*\))"), " M"))
+
+
+def _sexed(name: str) -> str:
+    if "nidoran" in name.lower():
+        for rx, to in _SEX:
+            name = rx.sub(to, name)
+    return name
+
+
 def split_name(name: str) -> tuple[str, tuple[str, ...]]:
     """"Mew ex - 205/165 (151 Metal Card)" -> ("Mew ex", ("151 Metal Card",))."""
-    s = _NUMBER_IN_NAME_RE.sub(" ", name)
+    s = _NUMBER_IN_NAME_RE.sub(" ", _sexed(name))
     quals = tuple(q.strip() for q in _QUALIFIER_RE.findall(s)
                   if q.strip() and not _NUMBER_RE.match(q.strip()))
     return re.sub(r"\s+", " ", _QUALIFIER_RE.sub(" ", s)).strip(), quals
@@ -85,11 +97,71 @@ _ALTERNATE_WORDS = {"pattern", "ball", "symbol", "stamp", "stamped", "staff", "p
 _FINISH_WORDS = {"foil", "holo", "reverse", "1st"}
 
 
-# O que um qualificador pode dizer sem ser outra impressao: a arte, cuja carta tem numero
-# proprio ("Alternate Art Secret"), e quem aparece no nome ("Boss's Orders (Ghetsis)"). O
-# resto ("Red Cheeks", "Prize Pack"...), so de um lado, vai p/ conferir.
-_SAME_CARD_WORDS = {"full", "alternate", "alt", "art", "secret", "rare", "shiny", "prime",
-                    "ghetsis", "giovanni", "cyrus", "lysandre"}
+# Quem aparece no desenho de "Boss's Orders" e "Professor's Research" nao e outra versao.
+_PEOPLE = frozenset({"ghetsis", "giovanni", "cyrus", "lysandre"})
+# Sozinhas, sao neutras no anuncio quando o numero bate; as demais de arte ou raridade pedem numero unico.
+_PLAIN_RARITY = frozenset({"rare", "common", "uncommon"})
+_ARTS = ART | {"alternate", "alt", "prime"}
+_SPLIT_V = re.compile(r"(?i)\bv[\s-]+(max|star|union)\b")   # "V-MAX" = "VMAX"
+
+
+def _label_text(finish: str) -> str:
+    """O rotulo "Extra" da Liga na grafia que a funcao comum le, na ordem em que foi escrito."""
+    said = (_WORD_ALIASES.get(w, w) for w in label_words(finish))
+    return " ".join("1st edition" if w == "1st" else w for w in said if w)
+# Depois do nome, estas fazem OUTRA carta ("Pikachu V"), nao outra versao.
+_OTHER_CARD = frozenset("ex gx v vmax vstar vunion x lv break prime star legend delta".split())
+_FRACTION_RE = re.compile(r"[A-Za-z]{0,4}\d+\s*/\s*[A-Za-z]{0,4}\d+")
+_YEAR_RE = re.compile(r"(?:19[89]|20[0-4])\d")
+
+
+def _people(*names: str) -> set[str]:
+    out = set()
+    for name in names:
+        base, quals = split_name(name)
+        head = normalize_text(base)
+        if head.startswith(("professor", "boss")):
+            out |= _PEOPLE
+            for q in quals:
+                if normalize_text(q).startswith("professor "):
+                    out |= set(common_words(q))
+        if head.startswith("unown"):   # a letra do Unown faz parte da carta
+            out |= {w for w in common_words(" ".join(quals)) if len(w) == 1}
+    return out
+
+
+def version_leftover(offer_text: str, product_text: str, set_name: str, numbers: tuple[str, ...],
+                     full_number: bool = False, unique: bool = False) -> tuple[list[str], list[str]]:
+    """(so na oferta, so na referencia) pela funcao comum, com as excecoes da Liga.
+    ``full_number``: o numero da oferta bate com o do produto; ``unique``: e nenhum outro produto
+    da colecao tem esse numero."""
+    a, b = (_SPLIT_V.sub(r"v\1", _FRACTION_RE.sub(" ", _sexed(t))) for t in (offer_text, product_text))
+    neutral = " ".join([set_name, *numbers, "extra", "unlimited", *_people(offer_text, product_text)])
+    mine, theirs = leftover(a, b, neutral, only_product=unique)
+    known = set(common_words(neutral))
+    ya, yb = ({w for w in common_words(t) if _YEAR_RE.fullmatch(w)} - known for t in (a, b))
+    mine, theirs = set(mine) | (ya - yb), set(theirs) | (yb - ya)   # ano de um lado so: duvida
+    art = mine & _ARTS
+    if art and (unique or full_number and art <= _PLAIN_RARITY):
+        mine -= art
+    if unique:
+        theirs -= _ARTS
+    return sorted(mine), sorted(theirs)
+
+
+def _same_card(a: str, b: str) -> bool:
+    """Versoes uma da outra pela sobra, com ou sem parenteses; "Pikachu V" e outra carta."""
+    x, y = (_NUMBER_IN_NAME_RE.sub(" ", _FRACTION_RE.sub(" ", _sexed(n))) for n in (a, b))
+    only_a, only_b = leftover(x, y)
+    extra = set(only_a) | set(only_b)
+    return bool(set(common_words(x)) - set(only_a)) and not extra & (_OTHER_CARD | {"male", "female"})
+
+
+def _finish_clash(product_name: str, label: str) -> bool:
+    """O nome do produto diz um acabamento e a oferta (ou o preco escolhido) diz o oposto."""
+    a, b = finishes(product_name), finishes(label)
+    shiny, flat = {"reverse", "holo"}, {"normal", "nonholo", "nonreverse"}
+    return bool(a & shiny and b & flat or a & flat and b & shiny)
 
 
 # Escritas juntas ou separadas: "Masterball", "Pre-Release", "MasterballFoil", "MirrorFoil", "Non-Holo".
@@ -138,7 +210,8 @@ def odd_words(card_name: str, number: str) -> set[str]:
     if normalize_text(base).startswith("professor"):
         quals = tuple(q for q in quals if not normalize_text(q).startswith("professor "))
     own = _ZEROS_RE.sub("", number)      # "Umbreon (H30)" e a H30/H32; "(H4)", a H04/H32
-    return {w for w in finish_words(" ".join(quals)) - _SAME_CARD_WORDS
+    head = normalize_text(base)
+    return {w for w in finish_words(" ".join(quals)) - _ARTS - {"full"} - (_PEOPLE if head.startswith(("professor", "boss")) else set())
             if not (len(w) == 1 and w.isalpha())
             and not (any(c.isdigit() for c in w) and _ZEROS_RE.sub("", w) == own)}
 
@@ -417,7 +490,7 @@ def _vague(name: str, finish: str) -> bool:
     contradiz ("Non-Foil Foil", "Normal Foil", "Unlimited 1st Edition"): so pede conferencia."""
     said = " ".join([*split_name(name)[1], finish])
     raw, words = set(label_words(said)), finish_words(said)
-    named = words - _FINISH_WORDS - _SAME_CARD_WORDS - {"nonholo", "unlimited"}
+    named = words - _FINISH_WORDS - _ARTS - {"full", "nonholo", "unlimited"}
     empty = {w for w in raw if _WORD_ALIASES.get(w) == ""} - {"normal", "extra", "mirror"}
     if words & {"1st", "unlimited"}:
         empty -= {"edition", "edicao"}
@@ -436,6 +509,14 @@ def reserve_note(offer: LigaOffer, variant: str, ref_name: str = "", where: str 
         return f"{where} traz {ref_name}, e não confirma qual é a versão", ""
     if odd_words(offer.card_name, normalize_card_number(offer.card_number)) - words:
         return f"a oferta diz {offer.card_name}, e {where} não separa essa versão", ""
+    number = normalize_card_number(offer.card_number)
+    mine, theirs = version_leftover(f"{offer.card_name} {_label_text(offer.finish)}",
+                                    ref_name or offer.card_name, offer.set_name, (offer.card_number, number))
+    mine = [w for w in mine if w != "firstedition"]   # a tiragem é conferida pela variante, abaixo
+    if mine or theirs:
+        return f"a oferta diz {offer.card_name}, e {where} não separa essa versão ({', '.join(mine + theirs)})", ""
+    if _finish_clash(ref_name, f"{offer.card_name} {offer.finish}"):
+        return f"a oferta diz {said or offer.card_name}, e {where} traz {ref_name}", ""
     if _says_mirror(offer.card_name, offer.finish):
         return f"a oferta diz Mirror, e {where} não separa essa versão", ""
     if _vague(offer.card_name, offer.finish):
@@ -533,17 +614,25 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         return None, name_ok
     told = finish_words(" ".join(offer_quals)) - _FINISH_WORDS
     # qualificador de um lado so: outra impressao, a menos que faca parte do nome
-    only_ref = product.version_words(text) & odd_words(product.name, product.number) - words
-    only_offer = (odd_words(offer.card_name, product.number) - _FINISH_WORDS
-                  - finish_words(f"{product.name} {finish}"))
+    full_number = bool(number) and product.number == number
+    unique = full_number and sum(p.number == number for p in products) == 1
+    mine, theirs = version_leftover(f"{offer.card_name} {_label_text(offer.finish)}", f"{product.name} {finish}",
+                                    offer.set_name, (offer.card_number, number, product.number), full_number, unique)
+    only_ref = set(theirs) | (product.version_words(text) & odd_words(product.name, product.number) - words)
+    only_offer = set(mine) | (odd_words(offer.card_name, product.number) - _FINISH_WORDS
+                              - finish_words(f"{product.name} {finish}"))
+    if _finish_clash(product.name, f"{offer.card_name} {offer.finish} {finish}"):
+        notes.append("o nome do produto diz um acabamento e a oferta diz outro")
     if (not special and product.version_words(text)
             and told - finish_words(" ".join(product.qualifiers))):
         notes.append(f"a oferta diz ({' '.join(offer_quals)}), mas a versão na tabela é "
                      + " ".join(product.qualifiers))
     elif not special and only_ref:
-        notes.append("a versão na tabela é " + " ".join(product.qualifiers) + ", e a oferta não diz")
+        notes.append("a versão na tabela é " + (" ".join(product.qualifiers) or product.name) + ", e a oferta não diz")
     elif only_offer:
-        notes.append(f"a oferta diz {said or ' '.join(offer_quals)}, e a versão na tabela não")
+        notes.append(f"a oferta diz {said or ' '.join(offer_quals) or offer.card_name}, e a versão na tabela não")
+    elif theirs:
+        notes.append(f"a versão na tabela é {product.name}, e a oferta não diz")
     if _says_mirror(offer.card_name, offer.finish) or _says_mirror(product.name):
         notes.append("Mirror não diz qual é a versão")
     if _vague(offer.card_name, offer.finish):
@@ -564,11 +653,13 @@ def resolve_card(offer: LigaOffer, products: list[Product]) -> tuple[Resolved | 
         notes.append("a tabela não diz de qual acabamento é o preço")
 
     # Trava contra referencia inflada: compara com TODAS as versoes da carta.
-    floor = min((p.cheapest() for p in same if p.cheapest()), default=price)
+    relatives = [p for p in pool if p not in same and p.number == product.number and _same_card(product.name, p.name)]
+    floor = min((p.cheapest() for p in [*same, *relatives] if p.cheapest()), default=price)
     label = " · ".join([*(product.qualifiers if product.version_words(text) else ()),
                         *([finish] if finish else [])])
     unpriced = ((versioned and any(p.cheapest() is None for p in same))
-                or _rival_without_price(words, product, same if versioned else standard))
+                or _rival_without_price(words, product, same if versioned else standard)
+                or any(p.cheapest() is None and not leftover(p.name, product.name)[0] for p in relatives))
     mismatch = not _finish_matches(words, finish, versioned) or (      # versao sem acabamento no rotulo pode ser a Holofoil
         versioned and "reverse" in finish.lower() and not words & {"reverse", "foil", "holo"} and len(product.prices) > 1)
     pricier = price > floor + 0.005 and not (notes or unpriced or mismatch)

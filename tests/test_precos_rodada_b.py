@@ -358,7 +358,8 @@ def test_outra_versao_especial_nao_empresta_o_preco(name, finish, product):
     ("Umbreon (Prerelease Staff)", "", "Umbreon (Prerelease) [Staff]", True),
     ("Umbreon", "Metal", "Umbreon (151 Metal Card)", False),     # palavra a mais: conferir
     ("Umbreon (Cyrus)", "", "Umbreon (Ghetsis)", False),
-    ("Umbreon", "", "Umbreon (Ghetsis)", True),
+    ("Umbreon", "", "Umbreon (Ghetsis)", False),   # r15: a pessoa só é neutra em Professor's Research e Boss's Orders
+    ("Boss's Orders", "", "Boss's Orders (Ghetsis)", True),
     ("Umbreon (Alternate Art)", "", "Umbreon (Alternate Art Secret)", True),
 ])
 def test_qualificadores_iguais_sao_exatos_e_diferentes_pedem_conferencia(

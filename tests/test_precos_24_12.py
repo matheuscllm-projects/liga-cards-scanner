@@ -69,7 +69,7 @@ def test_qualificador_so_na_oferta_pede_conferencia(qual):
 @pytest.mark.parametrize("name, product, sub", [
     *[(f"Umbreon ({q})", f"Umbreon ({q})", "Holofoil") for q in ODD],
     *[("Umbreon", f"Umbreon ({q})", "Holofoil") for q in (
-        "Alternate Art Secret", "Alternate Full Art", "Secret Rare", "059 Full Art", "059", "A", "Ghetsis")],
+        "Alternate Art Secret", "Alternate Full Art", "Secret Rare", "059 Full Art", "059", "A")],
     ("Umbreon (Alternate Art)", "Umbreon", "Holofoil"), ("Umbreon (059/131)", "Umbreon", "Holofoil"),
     ("Umbreon (Unlimited)", "Umbreon", "Unlimited Holofoil"), ("Umbreon", "Umbreon", "Holofoil")])
 def test_qualificador_igual_da_arte_ou_do_nome_continua_exato(name, product, sub):
